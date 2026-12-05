@@ -2,9 +2,10 @@ import json
 from aiogram import Router, F
 from aiogram.types import Message, CallbackQuery
 from aiogram.fsm.context import FSMContext
+from aiogram.filters import CommandStart
 from sqlalchemy import select
 from database import async_session
-from models import Role, SurveyQuestion, Application, Conversation
+from models import Role, SurveyQuestion, Application
 from keyboards import role_select_kb
 from child.states import SurveyStates
 
@@ -12,45 +13,43 @@ router = Router()
 
 
 def ad_block(child) -> str:
-    """Возвращает блок рекламы или пустую строку."""
     if child.ad_disabled:
         return ""
-    return "\n\n──────────────\n📢 Реклама\nСоздай своего ролевого бота — @your_platform_bot"
+    return "\n\n──────────────\n📢 *Реклама*\nСоздай своего ролевого бота — @your_platform_bot"
 
 
-@router.message(F.text == "/start")
+@router.message(CommandStart())
 async def child_start(message: Message, child, state: FSMContext):
     await state.clear()
     text = (child.welcome_text or "Добро пожаловать!") + ad_block(child)
     await message.answer(text)
-    await message.answer("Выбери действие:", reply_markup=role_select_kb(
-        (await _get_roles(child.id))
-    ))
+
+    roles = await _get_roles(child.id)
+    if not roles:
+        await message.answer("Пока нет доступных ролей.")
+        return
+
+    await message.answer("Выбери роль:", reply_markup=role_select_kb(roles))
+
+
+async def _get_roles(bot_id: int):
+    async with async_session() as session:
+        return (await session.execute(select(Role).where(Role.bot_id == bot_id))).scalars().all()
 
 
 @router.callback_query(F.data == "child:back_to_menu")
 async def back_to_menu(call: CallbackQuery, state: FSMContext, child):
     await state.clear()
-    await call.message.edit_text("Выбери действие:", reply_markup=role_select_kb(
-        (await _get_roles(child.id))
-    ))
+    await call.message.edit_text("Выбери роль:", reply_markup=role_select_kb(await _get_roles(child.id)))
     await call.answer()
-
-
-async def _get_roles(bot_id: int):
-    async with async_session() as session:
-        return (await session.execute(
-            select(Role).where(Role.bot_id == bot_id)
-        )).scalars().all()
 
 
 @router.callback_query(F.data.startswith("child:select_role:"))
 async def select_role(call: CallbackQuery, state: FSMContext, child):
     role_id = int(call.data.split(":")[2])
     async with async_session() as session:
-        role = (await session.execute(
-            select(Role).where(Role.id == role_id, Role.bot_id == child.id)
-        )).scalar_one_or_none()
+        role = (
+            await session.execute(select(Role).where(Role.id == role_id, Role.bot_id == child.id))).scalar_one_or_none()
 
     if not role or role.is_hidden:
         await call.answer("Этой роли нет в списке.", show_alert=True)
@@ -60,20 +59,17 @@ async def select_role(call: CallbackQuery, state: FSMContext, child):
         return
 
     await state.update_data(role_id=role.id, role_name=role.name)
-    await state.set_state(SurveyStates.waiting_for_template_survey
-                          if child.survey_mode == "template"
-                          else SurveyStates.waiting_for_question_answer)
 
     if child.survey_mode == "template":
+        await state.set_state(SurveyStates.waiting_for_template_survey)
         template = child.survey_template or "Имя:\nОпыт:\nО себе:"
-        await call.message.edit_text(
-            f"Заполни анкету по шаблону и отправь одним сообщением:\n\n{template}"
-        )
+        await call.message.edit_text(f"Заполни анкету по шаблону и отправь одним сообщением:\n\n{template}")
     else:
         questions = await _get_questions(child.id)
         if not questions:
             await call.message.edit_text("В этом флуде пока нет вопросов анкеты.")
             return
+        await state.set_state(SurveyStates.waiting_for_question_answer)
         await state.update_data(questions=[q.id for q in questions], q_index=0, answers={})
         first = questions[0]
         await _ask_question(call.message, first, 0, len(questions))
@@ -83,9 +79,8 @@ async def select_role(call: CallbackQuery, state: FSMContext, child):
 
 async def _get_questions(bot_id: int):
     async with async_session() as session:
-        return (await session.execute(
-            select(SurveyQuestion).where(SurveyQuestion.bot_id == bot_id).order_by(SurveyQuestion.order)
-        )).scalars().all()
+        return (await session.execute(select(SurveyQuestion).where(SurveyQuestion.bot_id == bot_id).order_by(
+            SurveyQuestion.order))).scalars().all()
 
 
 async def _ask_question(message: Message, question: SurveyQuestion, index: int, total: int):
@@ -102,14 +97,10 @@ async def _ask_question(message: Message, question: SurveyQuestion, index: int, 
 
 
 @router.message(SurveyStates.waiting_for_template_survey)
-async def template_survey_answer(message: Message, state: FSMContext, child):
-    data = await state.get_data()
+async def template_survey_answer(message: Message, state: FSMContext):
     await state.update_data(template_text=message.text)
     await state.set_state(SurveyStates.waiting_for_confirm)
-    await message.answer(
-        f"Твоя анкета:\n\n{message.text}\n\nВсё верно?",
-        reply_markup=_confirm_kb()
-    )
+    await message.answer(f"Твоя анкета:\n\n{message.text}\n\nВсё верно?", reply_markup=_confirm_kb())
 
 
 @router.message(SurveyStates.waiting_for_question_answer)
@@ -168,14 +159,11 @@ async def _show_survey_summary(message, data, questions):
     answers = data.get("answers", {})
     for q in questions:
         lines.append(f"{q.text}: {answers.get(str(q.id), '—')}")
-    await message.answer(
-        "Проверь заявку:\n\n" + "\n".join(lines),
-        reply_markup=_confirm_kb()
-    )
+    await message.answer("Проверь заявку:\n\n" + "\n".join(lines), reply_markup=_confirm_kb())
 
 
 @router.callback_query(F.data == "child:submit_app", SurveyStates.waiting_for_confirm)
-async def submit_application(call: CallbackQuery, state: FSMContext, child, bot_admin):
+async def submit_application(call: CallbackQuery, state: FSMContext, child):
     data = await state.get_data()
     async with async_session() as session:
         app = Application(
@@ -186,15 +174,12 @@ async def submit_application(call: CallbackQuery, state: FSMContext, child, bot_
             role_name=data.get("role_name"),
             survey_data=json.dumps(
                 {"template": data.get("template_text")} if child.survey_mode == "template"
-                else data.get("answers", {}),
-                ensure_ascii=False
+                else data.get("answers", {}), ensure_ascii=False
             ),
         )
         session.add(app)
         await session.commit()
-        await session.refresh(app)
 
     await state.clear()
     await call.message.edit_text("✅ Заявка отправлена. Админ получит её и примет решение.")
-    # Уведомление админам — в admin_handlers.py
     await call.answer("Отправлено")
