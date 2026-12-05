@@ -1,11 +1,13 @@
 from aiogram import Router, F
-from aiogram.types import Message, CallbackQuery, LabeledPrice, PreCheckoutQuery
+from aiogram.types import Message, CallbackQuery
 from aiogram.fsm.context import FSMContext
 from aiogram.filters import Command
-from sqlalchemy import select
+from sqlalchemy import select, delete
 from database import async_session
-from models import ChildBot, MotherConfig, BotAdmin
+from models import ChildBot, BotAdmin, MotherConfig
 from keyboards import main_menu_kb
+from bot_manager import bot_manager
+from config import WEBHOOK_BASE_URL
 
 router = Router()
 
@@ -14,29 +16,91 @@ router = Router()
 async def mother_start(message: Message):
     async with async_session() as session:
         children = (await session.execute(select(ChildBot))).scalars().all()
-    await message.answer(
-        "👑 **Материнский бот платформы.**\n\n"
-        "Подключи дочернего бота, настрой рекламу и цену отключения.\n"
-        "⚠️ *После добавления нового бота перезапусти проект на хостинге!*",
-        reply_markup=main_menu_kb(bool(children))
-    )
+    await message.answer("👑 **Материнский бот платформы.**\n\nПодключи дочернего бота:",
+                         reply_markup=main_menu_kb(bool(children)))
+
+
+@router.callback_query(F.data == "mother:back")
+async def mother_back(call: CallbackQuery):
+    await call.message.delete()
+    await mother_start(call.message)
+    await call.answer()
 
 
 @router.callback_query(F.data == "mother:my_bots")
 async def my_bots(call: CallbackQuery):
     async with async_session() as session:
         children = (await session.execute(select(ChildBot))).scalars().all()
-
     if not children:
-        await call.message.edit_text("У вас пока нет подключенных ботов.", reply_markup=main_menu_kb(False))
-        return
-
-    text = "📋 **Ваши подключенные боты:**\n\n"
+        return await call.message.edit_text("Нет ботов.", reply_markup=main_menu_kb(False))
+    from aiogram.utils.keyboard import InlineKeyboardBuilder
+    kb = InlineKeyboardBuilder()
+    text = "📋 **Ваши боты:**\n\n"
     for c in children:
-        text += f"🤖 @{c.username} (ID: `{c.bot_id}`)\n"
-
-    await call.message.edit_text(text, reply_markup=main_menu_kb(True))
+        text += f"🤖 @{c.username} — {'✅' if c.is_active else '❌'}\n"
+        kb.button(text=f"⚙️ {c.username}", callback_data=f"mother:manage:{c.id}")
+    kb.button(text="⬅️ Назад", callback_data="mother:back")
+    kb.adjust(1)
+    await call.message.edit_text(text, reply_markup=kb.as_markup())
     await call.answer()
+
+
+@router.callback_query(F.data.startswith("mother:manage:"))
+async def manage_bot(call: CallbackQuery):
+    bot_db_id = int(call.data.split(":")[2])
+    async with async_session() as session:
+        child = (await session.execute(select(ChildBot).where(ChildBot.id == bot_db_id))).scalar_one()
+    from aiogram.utils.keyboard import InlineKeyboardBuilder
+    kb = InlineKeyboardBuilder()
+    if child.is_active:
+        kb.button(text="🛑 Отключить", callback_data=f"mother:off:{child.id}")
+    else:
+        kb.button(text="▶️ Включить", callback_data=f"mother:on:{child.id}")
+    kb.button(text="🗑 Удалить", callback_data=f"mother:del:{child.id}")
+    kb.button(text="⬅️ Назад", callback_data="mother:my_bots")
+    kb.adjust(1)
+    await call.message.edit_text(f"Бот: @{child.username}\nСтатус: {'Активен' if child.is_active else 'Отключен'}",
+                                 reply_markup=kb.as_markup())
+    await call.answer()
+
+
+@router.callback_query(F.data.startswith("mother:off:"))
+async def bot_off(call: CallbackQuery):
+    bot_db_id = int(call.data.split(":")[2])
+    async with async_session() as session:
+        child = (await session.execute(select(ChildBot).where(ChildBot.id == bot_db_id))).scalar_one()
+        child.is_active = False
+        await session.commit()
+        await bot_manager.remove_bot(child.bot_id)
+    await call.answer("Отключен", show_alert=True)
+    await manage_bot(call)
+
+
+@router.callback_query(F.data.startswith("mother:on:"))
+async def bot_on(call: CallbackQuery):
+    bot_db_id = int(call.data.split(":")[2])
+    async with async_session() as session:
+        child = (await session.execute(select(ChildBot).where(ChildBot.id == bot_db_id))).scalar_one()
+        child.is_active = True
+        await session.commit()
+        await bot_manager.add_bot(child.token, child.bot_id)
+        await bot_manager.bots[child.bot_id].set_webhook(f"{WEBHOOK_BASE_URL}/webhook/{child.bot_id}",
+                                                         drop_pending_updates=True)
+    await call.answer("Включен", show_alert=True)
+    await manage_bot(call)
+
+
+@router.callback_query(F.data.startswith("mother:del:"))
+async def bot_del(call: CallbackQuery):
+    bot_db_id = int(call.data.split(":")[2])
+    async with async_session() as session:
+        child = (await session.execute(select(ChildBot).where(ChildBot.id == bot_db_id))).scalar_one()
+        await bot_manager.remove_bot(child.bot_id)
+        await session.execute(delete(BotAdmin).where(BotAdmin.bot_id == bot_db_id))
+        await session.execute(delete(ChildBot).where(ChildBot.id == bot_db_id))
+        await session.commit()
+    await call.answer("Удален", show_alert=True)
+    await my_bots(call)
 
 
 @router.callback_query(F.data == "mother:add_bot")
@@ -56,29 +120,27 @@ async def add_bot_token(message: Message, state: FSMContext):
         me = await test_bot.get_me()
         await test_bot.session.close()
     except Exception as e:
-        await message.answer(f"❌ Токен не подошёл: {e}")
-        return
+        return await message.answer(f"❌ Ошибка: {e}")
 
     async with async_session() as session:
         existing = (await session.execute(select(ChildBot).where(ChildBot.bot_id == me.id))).scalar_one_or_none()
         if existing:
-            await message.answer("Этот бот уже подключён.")
-        else:
-            child = ChildBot(token=token, bot_id=me.id, username=me.username, title=me.full_name)
-            session.add(child)
-            await session.commit()
-            await session.refresh(child)
+            return await message.answer("Этот бот уже подключён.")
+        child = ChildBot(token=token, bot_id=me.id, username=me.username, title=me.full_name, is_active=True)
+        session.add(child)
+        await session.commit()
+        await session.refresh(child)
+        session.add(BotAdmin(bot_id=child.id, user_id=message.from_user.id, is_main=True))
+        await session.commit()
 
-            session.add(BotAdmin(bot_id=child.id, user_id=message.from_user.id, is_main=True))
-            await session.commit()
-
-            await message.answer(
-                f"✅ Бот @{me.username} подключён.\nПерезапусти бота на хостинге, затем зайди в @{me.username} и напиши `/admin` для настройки.")
+        # Мгновенный запуск!
+        await bot_manager.add_bot(token, me.id)
+        await bot_manager.bots[me.id].set_webhook(f"{WEBHOOK_BASE_URL}/webhook/{me.id}", drop_pending_updates=True)
+        await message.answer(f"✅ Бот @{me.username} подключён и **уже работает**!\nЗайди в него и напиши `/admin`.")
     await state.clear()
 
 
-# --- РЕКЛАМА ---
-
+# Реклама
 @router.callback_query(F.data == "mother:ads")
 async def ads_menu(call: CallbackQuery):
     async with async_session() as session:
@@ -87,61 +149,27 @@ async def ads_menu(call: CallbackQuery):
             cfg = MotherConfig(id=1)
             session.add(cfg)
             await session.commit()
-
-    await call.message.edit_text(
-        f"📢 **Реклама**\n\nТекст:\n{cfg.ad_text}\n\nЦена отключения: {cfg.ad_price_stars} ⭐",
-        reply_markup=_ads_kb()
-    )
-    await call.answer()
-
-
-def _ads_kb():
     from aiogram.utils.keyboard import InlineKeyboardBuilder
     kb = InlineKeyboardBuilder()
-    kb.button(text="✏️ Изменить текст", callback_data="mother:ads_text")
-    kb.button(text="💰 Цена", callback_data="mother:ads_price")
+    kb.button(text="✏️ Текст", callback_data="mother:ads_text")
     kb.button(text="⬅️ Назад", callback_data="mother:back")
-    kb.adjust(1)
-    return kb.as_markup()
-
-
-@router.callback_query(F.data == "mother:back")
-async def mother_back(call: CallbackQuery):
-    await mother_start(call.message)
+    await call.message.edit_text(f"📢 Реклама:\n{cfg.ad_text}", reply_markup=kb.as_markup())
     await call.answer()
 
 
 @router.callback_query(F.data == "mother:ads_text")
 async def ads_text(call: CallbackQuery, state: FSMContext):
-    await call.message.edit_text("Пришли новый текст рекламы:")
+    await call.message.edit_text("Пришли текст рекламы:")
     await state.set_state("mother:waiting_ad_text")
     await call.answer()
 
 
 @router.message(F.text, lambda m: m.text and not m.text.startswith('/'))
 async def save_ad_text(message: Message, state: FSMContext):
-    current_state = await state.get_state()
-    if current_state == "mother:waiting_ad_text":
+    if await state.get_state() == "mother:waiting_ad_text":
         async with async_session() as session:
             cfg = (await session.execute(select(MotherConfig).where(MotherConfig.id == 1))).scalar_one()
             cfg.ad_text = message.text
             await session.commit()
-        await message.answer("✅ Текст рекламы обновлен!")
+        await message.answer("✅ Текст обновлен!")
         await state.clear()
-    elif current_state == "mother:waiting_ad_price":
-        if not message.text.isdigit():
-            await message.answer("Введи число!")
-            return
-        async with async_session() as session:
-            cfg = (await session.execute(select(MotherConfig).where(MotherConfig.id == 1))).scalar_one()
-            cfg.ad_price_stars = int(message.text)
-            await session.commit()
-        await message.answer(f"✅ Цена обновлена: {message.text} ⭐")
-        await state.clear()
-
-
-@router.callback_query(F.data == "mother:ads_price")
-async def ads_price(call: CallbackQuery, state: FSMContext):
-    await call.message.edit_text("Введи цену отключения в Stars (например, 100):")
-    await state.set_state("mother:waiting_ad_price")
-    await call.answer()
