@@ -2,11 +2,18 @@ from sqlalchemy import BigInteger, Boolean, Column, DateTime, ForeignKey, Intege
 from sqlalchemy.orm import relationship
 from database import Base
 
+
 class MotherConfig(Base):
     __tablename__ = "mother_config"
     id = Column(Integer, primary_key=True, default=1)
     ad_text = Column(Text, default="📢 Создай своего ролевого бота за 5 минут — @your_platform_bot")
     ad_price_stars = Column(Integer, default=100)
+
+    # НОВЫЕ НАСТРОЙКИ: Где показывать рекламу
+    ad_show_start = Column(Boolean, default=True)
+    ad_show_survey = Column(Boolean, default=True)
+    ad_show_accept = Column(Boolean, default=True)
+
 
 class ChildBot(Base):
     __tablename__ = "child_bots"
@@ -30,12 +37,14 @@ class ChildBot(Base):
     admins = relationship("BotAdmin", back_populates="bot", cascade="all, delete-orphan")
     applications = relationship("Application", back_populates="bot", cascade="all, delete-orphan")
 
+
 class ChildRegion(Base):
     __tablename__ = "child_regions"
     id = Column(Integer, primary_key=True)
     bot_id = Column(Integer, ForeignKey("child_bots.id", ondelete="CASCADE"), nullable=False)
     name = Column(String(64), nullable=False)
     bot = relationship("ChildBot", back_populates="regions")
+
 
 class BotAdmin(Base):
     __tablename__ = "bot_admins"
@@ -54,6 +63,7 @@ class BotAdmin(Base):
     can_manage_admins = Column(Boolean, default=False)
     bot = relationship("ChildBot", back_populates="admins")
 
+
 class Role(Base):
     __tablename__ = "roles"
     id = Column(Integer, primary_key=True)
@@ -65,6 +75,7 @@ class Role(Base):
     is_taken = Column(Boolean, default=False)
     bot = relationship("ChildBot", back_populates="roles")
 
+
 class SurveyQuestion(Base):
     __tablename__ = "survey_questions"
     id = Column(Integer, primary_key=True)
@@ -74,6 +85,7 @@ class SurveyQuestion(Base):
     answer_type = Column(String(16), default="text")
     buttons_json = Column(Text, nullable=True)
     bot = relationship("ChildBot", back_populates="questions")
+
 
 class Application(Base):
     __tablename__ = "applications"

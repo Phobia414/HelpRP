@@ -13,11 +13,22 @@ from child.states import SurveyStates
 router = Router()
 
 
-async def ad_block(child) -> str:
+# Функция получения рекламы с проверкой точек показа
+async def get_ad_text(child, point) -> str:
     if child.ad_disabled: return ""
     async with async_session() as session:
         cfg = (await session.execute(select(MotherConfig).where(MotherConfig.id == 1))).scalar_one_or_none()
-        if cfg: return f"\n\n──────────────\n{cfg.ad_text}"
+        if not cfg: return ""
+
+        show = False
+        if point == "start" and cfg.ad_show_start:
+            show = True
+        elif point == "survey" and cfg.ad_show_survey:
+            show = True
+        elif point == "accept" and cfg.ad_show_accept:
+            show = True
+
+        if show: return f"\n\n──────────────\n{cfg.ad_text}"
     return ""
 
 
@@ -35,8 +46,9 @@ async def safe_edit(call: CallbackQuery, text: str, kb=None):
 @router.message(CommandStart())
 async def child_start(message: Message, child, state: FSMContext):
     await state.clear()
-    text = (child.welcome_text or "Добро пожаловать!") + await ad_block(child)
+    text = (child.welcome_text or "Добро пожаловать!") + await get_ad_text(child, "start")
     await message.answer(text)
+
     async with async_session() as session:
         roles = (
             await session.execute(select(Role).where(Role.bot_id == child.id, Role.is_hidden == False))).scalars().all()
@@ -94,20 +106,15 @@ async def select_role(call: CallbackQuery, state: FSMContext, child):
 
 
 async def _ask_question(call: CallbackQuery, question: SurveyQuestion, index: int, total: int):
+    from aiogram.utils.keyboard import InlineKeyboardBuilder
+    kb = InlineKeyboardBuilder()
     if question.answer_type == "buttons" and question.buttons_json:
-        from aiogram.utils.keyboard import InlineKeyboardBuilder
         buttons = json.loads(question.buttons_json)
-        kb = InlineKeyboardBuilder()
         for b in buttons:
             kb.button(text=b, callback_data=f"child:answer:{b}")
-        kb.button(text="⬅️ Отмена", callback_data="child:back_to_menu")
-        kb.adjust(2)
-        await safe_edit(call, f"Вопрос {index + 1}/{total}: {question.text}", kb.as_markup())
-    else:
-        from aiogram.utils.keyboard import InlineKeyboardBuilder
-        kb = InlineKeyboardBuilder()
-        kb.button(text="⬅️ Отмена", callback_data="child:back_to_menu")
-        await safe_edit(call, f"Вопрос {index + 1}/{total}: {question.text}\n\n(Отправь ответ текстом)", kb.as_markup())
+    kb.button(text="⬅️ Отмена", callback_data="child:back_to_menu")
+    kb.adjust(2)
+    await safe_edit(call, f"Вопрос {index + 1}/{total}: {question.text}", kb.as_markup())
 
 
 @router.message(SurveyStates.waiting_for_template_survey)
@@ -204,12 +211,13 @@ async def submit_application(call: CallbackQuery, state: FSMContext, child):
                 else:
                     for q_id, ans in data.get("answers", {}).items():
                         text += f"• {ans}\n"
-
                 await call.bot.send_message(admin.user_id, text, reply_markup=application_kb(app.id, {
                     "can_accept": admin.can_accept, "can_decline": admin.can_decline}))
             except Exception:
                 pass
 
+    # Показ рекламы после анкеты
+    ad_text = await get_ad_text(child, "survey")
     await state.clear()
-    await safe_edit(call, "✅ Заявка отправлена админам! Ожидай ответа.")
+    await safe_edit(call, f"✅ Заявка отправлена админам! Ожидай ответа.{ad_text}")
     await call.answer("Отправлено")
