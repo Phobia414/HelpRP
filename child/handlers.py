@@ -197,3 +197,9 @@ async def submit_application(call: CallbackQuery, state: FSMContext, child):
     await state.clear()
     await safe_edit(call, "✅ Заявка отправлена админам! Ожидай ответа.")
     await call.answer("Отправлено")
+
+
+# Защита от старых кнопок у игрока
+@router.callback_query()
+async def fallback_child_callback(call: CallbackQuery):
+    await call.answer("⚠️ Эта кнопка устарела. Пожалуйста, отправь /start заново.", show_alert=True)
