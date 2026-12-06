@@ -36,7 +36,6 @@ async def child_start(message: Message, child, state: FSMContext):
     text = (child.welcome_text or "Добро пожаловать!") + await ad_block(child)
     await message.answer(text)
 
-    # Получаем уникальные регионы из ролей
     async with async_session() as session:
         roles = (
             await session.execute(select(Role).where(Role.bot_id == child.id, Role.is_hidden == False))).scalars().all()
@@ -213,8 +212,3 @@ async def submit_application(call: CallbackQuery, state: FSMContext, child):
     await state.clear()
     await safe_edit(call, "✅ Заявка отправлена админам! Ожидай ответа.")
     await call.answer("Отправлено")
-
-
-@router.callback_query()
-async def fallback_child_callback(call: CallbackQuery):
-    await call.answer("⚠️ Эта кнопка устарела. Пожалуйста, отправь /start заново.", show_alert=True)

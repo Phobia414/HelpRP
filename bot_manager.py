@@ -1,5 +1,5 @@
 import logging
-import copy  # <--- ДОБАВЛЕНО ДЛЯ ИСПРАВЛЕНИЯ
+import copy
 from aiogram import Bot, Dispatcher
 from aiogram.client.default import DefaultBotProperties
 from aiogram.fsm.storage.memory import MemoryStorage
@@ -7,6 +7,7 @@ from fastapi import Request
 from middlewares import ChildContextMiddleware
 from child.handlers import router as child_user_router
 from child.admin_handlers import router as child_admin_router
+from child.fallback import router as child_fallback_router  # <--- ИМПОРТ ЛОВУШКИ
 
 
 class BotManager:
@@ -16,7 +17,7 @@ class BotManager:
 
     async def add_bot(self, token: str, bot_id: int):
         if bot_id in self.bots:
-            await self.remove_bot(bot_id)  # Если бот уже запущен, перезапускаем его
+            await self.remove_bot(bot_id)
 
         try:
             bot = Bot(token=token, default=DefaultBotProperties(parse_mode="HTML"))
@@ -24,8 +25,12 @@ class BotManager:
             dp.message.middleware(ChildContextMiddleware())
             dp.callback_query.middleware(ChildContextMiddleware())
 
-            # ИСПРАВЛЕНИЕ: Копируем роутеры, чтобы не было конфликта
-            dp.include_routers(copy.deepcopy(child_admin_router), copy.deepcopy(child_user_router))
+            # ВАЖНО: Ловушка (fallback) должна быть строго ПОСЛЕДНЕЙ
+            dp.include_routers(
+                copy.deepcopy(child_admin_router),
+                copy.deepcopy(child_user_router),
+                copy.deepcopy(child_fallback_router)  # <--- ДОБАВЛЕНО СЮДА
+            )
 
             self.bots[bot_id] = bot
             self.dispatchers[bot_id] = dp
