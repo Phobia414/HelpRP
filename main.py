@@ -53,8 +53,8 @@ app = FastAPI(lifespan=lifespan)
 
 @app.post("/webhook/{bot_id}")
 async def telegram_webhook(bot_id: int, request: Request):
-    return await bot_manager.process_request(bot_id,
-                                             request)  # Изменил имя на process_update если у тебя старая версия, проверь bot_manager.py, там process_update
+    # ИСПРАВЛЕНО: теперь вызывается правильный метод process_update
+    return await bot_manager.process_update(bot_id, request)
 
 
 if __name__ == "__main__":
