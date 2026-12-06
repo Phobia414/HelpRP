@@ -3,6 +3,7 @@ from aiogram.types import Message, CallbackQuery
 from aiogram.fsm.context import FSMContext
 from aiogram.filters import Command
 from sqlalchemy import select, delete
+import logging
 from database import async_session
 from models import ChildBot, BotAdmin, MotherConfig
 from keyboards import main_menu_kb
@@ -84,8 +85,9 @@ async def bot_on(call: CallbackQuery):
         child.is_active = True
         await session.commit()
         await bot_manager.add_bot(child.token, child.bot_id)
-        await bot_manager.bots[child.bot_id].set_webhook(f"{WEBHOOK_BASE_URL}/webhook/{child.bot_id}",
-                                                         drop_pending_updates=True)
+        if WEBHOOK_BASE_URL:
+            await bot_manager.bots[child.bot_id].set_webhook(f"{WEBHOOK_BASE_URL}/webhook/{child.bot_id}",
+                                                             drop_pending_updates=True)
     await call.answer("Включен", show_alert=True)
     await manage_bot(call)
 
@@ -120,27 +122,43 @@ async def add_bot_token(message: Message, state: FSMContext):
         me = await test_bot.get_me()
         await test_bot.session.close()
     except Exception as e:
-        return await message.answer(f"❌ Ошибка: {e}")
+        return await message.answer(f"❌ Ошибка токена: {e}")
 
     async with async_session() as session:
         existing = (await session.execute(select(ChildBot).where(ChildBot.bot_id == me.id))).scalar_one_or_none()
         if existing:
             return await message.answer("Этот бот уже подключён.")
+
+        # Создаем запись
         child = ChildBot(token=token, bot_id=me.id, username=me.username, title=me.full_name, is_active=True)
         session.add(child)
         await session.commit()
         await session.refresh(child)
+
         session.add(BotAdmin(bot_id=child.id, user_id=message.from_user.id, is_main=True))
         await session.commit()
 
-        # Мгновенный запуск!
-        await bot_manager.add_bot(token, me.id)
-        await bot_manager.bots[me.id].set_webhook(f"{WEBHOOK_BASE_URL}/webhook/{me.id}", drop_pending_updates=True)
-        await message.answer(f"✅ Бот @{me.username} подключён и **уже работает**!\nЗайди в него и напиши `/admin`.")
+        # Мгновенный запуск с защитой
+        try:
+            await bot_manager.add_bot(token, me.id)
+
+            if not WEBHOOK_BASE_URL:
+                raise ValueError("Переменная WEBHOOK_BASE_URL пуста или не задана в настройках хостинга (.env)!")
+
+            url = f"{WEBHOOK_BASE_URL}/webhook/{me.id}"
+            await bot_manager.bots[me.id].set_webhook(url, drop_pending_updates=True)
+
+            await message.answer(f"✅ Бот @{me.username} подключён и **уже работает**!\nЗайди в него и напиши `/admin`.")
+        except Exception as e:
+            logging.error(f"Ошибка при запуске {me.username}: {e}")
+            # Откатываем БД, если запуск не удался
+            await session.delete(child)
+            await session.commit()
+            await message.answer(f"❌ Ошибка при запуске бота:\n`{e}`")
+
     await state.clear()
 
 
-# Реклама
 @router.callback_query(F.data == "mother:ads")
 async def ads_menu(call: CallbackQuery):
     async with async_session() as session:
