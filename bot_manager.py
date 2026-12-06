@@ -1,4 +1,5 @@
 import logging
+import copy  # <--- ДОБАВЛЕНО ДЛЯ ИСПРАВЛЕНИЯ
 from aiogram import Bot, Dispatcher
 from aiogram.client.default import DefaultBotProperties
 from aiogram.fsm.storage.memory import MemoryStorage
@@ -7,20 +8,30 @@ from middlewares import ChildContextMiddleware
 from child.handlers import router as child_user_router
 from child.admin_handlers import router as child_admin_router
 
+
 class BotManager:
     def __init__(self):
         self.bots = {}
         self.dispatchers = {}
 
     async def add_bot(self, token: str, bot_id: int):
-        if bot_id in self.bots: return
-        bot = Bot(token=token, default=DefaultBotProperties(parse_mode="HTML"))
-        dp = Dispatcher(storage=MemoryStorage())
-        dp.message.middleware(ChildContextMiddleware())
-        dp.callback_query.middleware(ChildContextMiddleware())
-        dp.include_routers(child_admin_router, child_user_router)
-        self.bots[bot_id] = bot
-        self.dispatchers[bot_id] = dp
+        if bot_id in self.bots:
+            await self.remove_bot(bot_id)  # Если бот уже запущен, перезапускаем его
+
+        try:
+            bot = Bot(token=token, default=DefaultBotProperties(parse_mode="HTML"))
+            dp = Dispatcher(storage=MemoryStorage())
+            dp.message.middleware(ChildContextMiddleware())
+            dp.callback_query.middleware(ChildContextMiddleware())
+
+            # ИСПРАВЛЕНИЕ: Копируем роутеры, чтобы не было конфликта
+            dp.include_routers(copy.deepcopy(child_admin_router), copy.deepcopy(child_user_router))
+
+            self.bots[bot_id] = bot
+            self.dispatchers[bot_id] = dp
+            logging.info(f"Бот {bot_id} добавлен в менеджер.")
+        except Exception as e:
+            logging.error(f"Ошибка при инициализации бота {bot_id}: {e}")
 
     async def remove_bot(self, bot_id: int):
         if bot_id in self.bots:
@@ -29,7 +40,9 @@ class BotManager:
             try:
                 await bot.delete_webhook()
                 await bot.session.close()
-            except: pass
+            except Exception:
+                pass
+            logging.info(f"Бот {bot_id} удален из менеджера.")
 
     async def process_update(self, bot_id: int, request: Request):
         bot = self.bots.get(bot_id)
@@ -39,5 +52,6 @@ class BotManager:
         update = Update(**await request.json())
         await dp.feed_webhook_update(bot, update)
         return {"status": "ok"}
+
 
 bot_manager = BotManager()

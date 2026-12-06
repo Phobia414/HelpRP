@@ -15,6 +15,7 @@ from child.states import MotherStates
 
 router = Router()
 
+
 async def get_config():
     async with async_session() as session:
         cfg = (await session.execute(select(MotherConfig).where(MotherConfig.id == 1))).scalar_one_or_none()
@@ -25,9 +26,11 @@ async def get_config():
             await session.refresh(cfg)
         return cfg
 
+
 async def render_mother_menu(message: Message, is_mother_admin: bool):
     text = "👑 <b>Материнский бот платформы</b>\n\nПодключи дочернего бота, настрой рекламу и цену отключения." if is_mother_admin else "🤖 <b>Привет!</b>\n\nЯ бот-платформа для создания ролевых ботов. Если ты владелец бота и хочешь отключить рекламу, перейди по ссылке из своего бота."
     await message.answer(text, reply_markup=mother_menu_kb(is_mother_admin))
+
 
 @router.message(CommandStart())
 async def mother_start(message: Message, is_mother_admin: bool, state: FSMContext, command: CommandStart):
@@ -36,13 +39,15 @@ async def mother_start(message: Message, is_mother_admin: bool, state: FSMContex
         child_id = int(command.args.replace("pay_ad_", ""))
         await send_ad_invoice(message.bot, message.chat.id, child_id)
         return
-
     await render_mother_menu(message, is_mother_admin)
+
 
 @router.callback_query(F.data == "mother:info")
 async def mother_info(call: CallbackQuery):
-    await call.message.edit_text("Этот бот управляет дочерними ботами. Чтобы отключить рекламу, нажмите кнопку в вашем боте.")
+    await call.message.edit_text(
+        "Этот бот управляет дочерними ботами. Чтобы отключить рекламу, нажмите кнопку в вашем боте.")
     await call.answer()
+
 
 @router.callback_query(F.data == "mother:back")
 async def mother_back(call: CallbackQuery, is_mother_admin: bool, state: FSMContext):
@@ -91,8 +96,7 @@ async def add_bot_token(message: Message, state: FSMContext, is_mother_admin: bo
         if WEBHOOK_BASE_URL:
             await bot_manager.bots[me.id].set_webhook(f"{WEBHOOK_BASE_URL}/webhook/{me.id}", drop_pending_updates=True)
 
-        await message.answer(
-            f"✅ Бот @{me.username} подключён и **сразу начал работать**!\nЗайди в него и напиши `/admin`.")
+        await message.answer(f"✅ Бот @{me.username} подключён!\nЗайди в него и напиши `/admin`.")
     await state.clear()
 
 
@@ -126,10 +130,15 @@ async def manage_bot(call: CallbackQuery, is_mother_admin: bool):
 
     kb = InlineKeyboardBuilder()
     if child.is_active:
-        kb.button(text="🛑 Отключить", callback_data=f"mother:off:{child.id}")
+        kb.button(text="🛑 Отключить бота", callback_data=f"mother:off:{child.id}")
     else:
-        kb.button(text="▶️ Включить", callback_data=f"mother:on:{child.id}")
-    kb.button(text="🗑 Удалить", callback_data=f"mother:del:{child.id}")
+        kb.button(text="▶️ Включить бота", callback_data=f"mother:on:{child.id}")
+
+    # Кнопка ручного управления рекламой
+    ad_btn = "📢 Включить рекламу" if child.ad_disabled else "📢 Отключить рекламу"
+    kb.button(text=ad_btn, callback_data=f"mother:toggle_ad:{child.id}")
+
+    kb.button(text="🗑 Удалить бота", callback_data=f"mother:del:{child.id}")
     kb.button(text="⬅️ Назад", callback_data="mother:my_bots")
     kb.adjust(1)
 
@@ -138,6 +147,18 @@ async def manage_bot(call: CallbackQuery, is_mother_admin: bool):
         f"Бот: @{child.username}\nСтатус: {'Активен' if child.is_active else 'Отключен'}\nРеклама: {ad_status}",
         reply_markup=kb.as_markup())
     await call.answer()
+
+
+@router.callback_query(F.data.startswith("mother:toggle_ad:"))
+async def toggle_ad(call: CallbackQuery, is_mother_admin: bool):
+    if not is_mother_admin: return await call.answer("Нет прав", show_alert=True)
+    bot_db_id = int(call.data.split(":")[2])
+    async with async_session() as session:
+        child = (await session.execute(select(ChildBot).where(ChildBot.id == bot_db_id))).scalar_one()
+        child.ad_disabled = not child.ad_disabled
+        await session.commit()
+    await call.answer("Статус рекламы изменен", show_alert=True)
+    await manage_bot(call, is_mother_admin)
 
 
 @router.callback_query(F.data.startswith("mother:off:"))
@@ -301,11 +322,9 @@ async def do_broadcast(message: Message, state: FSMContext, is_mother_admin: boo
             fail += 1
 
     await message.answer(f"✅ Рассылка завершена.\nУспешно: {success}\nОшибок: {fail}")
-    # ИСПРАВЛЕНИЕ: вызываем render_mother_menu, а не mother_start, чтобы не требовать FSMContext
     await render_mother_menu(message, is_mother_admin)
 
 
-# Защита от старых кнопок в материнском боте
 @router.callback_query()
 async def fallback_mother_callback(call: CallbackQuery):
     await call.answer("⚠️ Эта кнопка устарела. Пожалуйста, отправь /start заново.", show_alert=True)
