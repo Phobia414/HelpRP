@@ -34,6 +34,7 @@ def child_admin_menu_kb(is_main: bool, perms: dict, ad_disabled: bool) -> Inline
     kb.adjust(1)
     return kb.as_markup()
 
+# --- УПРАВЛЕНИЕ РАЗДЕЛАМИ ---
 def admin_sections_kb(sections: list) -> InlineKeyboardMarkup:
     kb = InlineKeyboardBuilder()
     kb.button(text="📍 Без раздела", callback_data="admin:section:Без раздела")
@@ -75,6 +76,7 @@ def admin_roles_in_section_kb(section: str, roles: list) -> InlineKeyboardMarkup
     kb.adjust(1)
     return kb.as_markup()
 
+# --- ПОЛЬЗОВАТЕЛЬСКИЕ РАЗДЕЛЫ ---
 def user_sections_kb(sections: list) -> InlineKeyboardMarkup:
     kb = InlineKeyboardBuilder()
     for r in sections:
@@ -91,6 +93,7 @@ def user_roles_in_section_kb(section: str, roles: list) -> InlineKeyboardMarkup:
     kb.adjust(1)
     return kb.as_markup()
 
+# --- ЗАЯВКИ ---
 def application_kb(app_id: int, perms: dict) -> InlineKeyboardMarkup:
     kb = InlineKeyboardBuilder()
     if perms.get("can_accept", True):
@@ -111,8 +114,16 @@ def accepted_app_kb(app_id: int, perms: dict) -> InlineKeyboardMarkup:
     kb.button(text="⬅️ В меню", callback_data="admin:menu")
     kb.adjust(1)
     return kb.as_markup()
+
 def accepted_cancel_kb(app_id: int) -> InlineKeyboardMarkup:
     kb = InlineKeyboardBuilder()
-    # Возврат к меню действий с этой заявкой
     kb.button(text="⬅️ Отмена", callback_data=f"admin:back_to_accepted:{app_id}")
+    return kb.as_markup()
+
+# Клавиатура после добавления вопроса
+def question_added_kb() -> InlineKeyboardMarkup:
+    kb = InlineKeyboardBuilder()
+    kb.button(text="➕ Добавить еще вопрос", callback_data="admin:q_add")
+    kb.button(text="⬅️ К списку вопросов", callback_data="admin:survey_questions")
+    kb.adjust(1)
     return kb.as_markup()

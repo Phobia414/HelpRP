@@ -6,26 +6,19 @@ from config import DATABASE_URL
 # Автоматически создаем папку для базы данных, если её нет
 if DATABASE_URL.startswith("sqlite+aiosqlite:///"):
     db_path = DATABASE_URL.replace("sqlite+aiosqlite:///", "")
-    if db_path.startswith("/"):
-        db_dir = os.path.dirname(db_path)
-    else:
-        db_dir = os.path.dirname(db_path)
-
+    db_dir = os.path.dirname(db_path)
     if db_dir:
         os.makedirs(db_dir, exist_ok=True)
 
 engine = create_async_engine(DATABASE_URL, echo=False)
 async_session = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
 
-
 class Base(DeclarativeBase):
     pass
-
 
 async def init_db():
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
-
 
 async def get_session() -> AsyncSession:
     async with async_session() as session:

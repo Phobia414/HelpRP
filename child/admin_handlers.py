@@ -11,7 +11,7 @@ from models import Application, Role, SurveyQuestion, BotAdmin, ChildBot, ChildR
 from keyboards import (
     child_admin_menu_kb, admin_sections_kb, admin_roles_in_section_kb,
     application_kb, accepted_app_kb, admin_manage_sections_kb, admin_section_edit_kb,
-    accepted_cancel_kb
+    accepted_cancel_kb, question_added_kb
 )
 from child.states import AdminStates
 from config import MOTHER_BOT_USERNAME
@@ -377,7 +377,6 @@ async def send_link_start(call: CallbackQuery, state: FSMContext):
     app_id = int(call.data.split(":")[2])
     await state.update_data(target_app=app_id)
     await state.set_state(AdminStates.waiting_manual_link)
-    # ТЕПЕРЬ ИСПОЛЬЗУЕТСЯ НОВАЯ КЛАВИАТУРА С ПРАВИЛЬНОЙ ОТМЕНОЙ
     await safe_edit(call, "Пришли ссылку для этого игрока:", accepted_cancel_kb(app_id))
     await call.answer()
 
@@ -402,16 +401,18 @@ async def send_link_save(message: Message, state: FSMContext, child, bot_admin):
         await message.answer("❌ Не удалось отправить (игрок заблокировал бота).")
 
     await state.clear()
-
-    class FakeCall:
-        data = "admin:apps"
-        from_user = message.from_user
-        message = message
-        bot = message.bot
-
-        async def answer(self, *args, **kwargs): pass
-
-    await list_apps(FakeCall(), child, bot_admin)
+    # Вместо FakeCall просто показываем следующую заявку или меню
+    async with async_session() as session:
+        apps = (await session.execute(
+            select(Application).where(Application.bot_id == child.id, Application.status == "pending"))).scalars().all()
+    if apps:
+        next_app = apps[0]
+        await message.answer(
+            f"📥 <b>Следующая заявка #{next_app.id}</b>\nРоль: {next_app.role_name}\n@ {next_app.player_username}\n\nОсталось заявок: {len(apps)}",
+            reply_markup=application_kb(next_app.id, perms(bot_admin)))
+    else:
+        await message.answer("📥 Больше новых заявок нет.",
+                             reply_markup=child_admin_menu_kb(bot_admin.is_main, perms(bot_admin), child.ad_disabled))
 
 
 @router.callback_query(F.data.startswith("admin:msg_player:"))
@@ -419,7 +420,6 @@ async def msg_player_start(call: CallbackQuery, state: FSMContext):
     app_id = int(call.data.split(":")[2])
     await state.update_data(target_app=app_id)
     await state.set_state(AdminStates.waiting_player_message)
-    # ТЕПЕРЬ ИСПОЛЬЗУЕТСЯ НОВАЯ КЛАВИАТУРА С ПРАВИЛЬНОЙ ОТМЕНОЙ
     await safe_edit(call, "Пришли текст сообщения для игрока:", accepted_cancel_kb(app_id))
     await call.answer()
 
@@ -442,16 +442,17 @@ async def msg_player_save(message: Message, state: FSMContext, child, bot_admin)
         await message.answer("❌ Не удалось отправить (игрок заблокировал бота).")
 
     await state.clear()
-
-    class FakeCall:
-        data = "admin:apps"
-        from_user = message.from_user
-        message = message
-        bot = message.bot
-
-        async def answer(self, *args, **kwargs): pass
-
-    await list_apps(FakeCall(), child, bot_admin)
+    async with async_session() as session:
+        apps = (await session.execute(
+            select(Application).where(Application.bot_id == child.id, Application.status == "pending"))).scalars().all()
+    if apps:
+        next_app = apps[0]
+        await message.answer(
+            f"📥 <b>Следующая заявка #{next_app.id}</b>\nРоль: {next_app.role_name}\n@ {next_app.player_username}\n\nОсталось заявок: {len(apps)}",
+            reply_markup=application_kb(next_app.id, perms(bot_admin)))
+    else:
+        await message.answer("📥 Больше новых заявок нет.",
+                             reply_markup=child_admin_menu_kb(bot_admin.is_main, perms(bot_admin), child.ad_disabled))
 
 
 @router.callback_query(F.data.startswith("child:decline:"))
@@ -480,7 +481,7 @@ async def decline_application(call: CallbackQuery, child, bot_admin):
                     child_admin_menu_kb(bot_admin.is_main, perms(bot_admin), child.ad_disabled))
 
 
-# ... (Остальные настройки - survey_menu, welcome_menu, link_mode, admins, remove_ads - оставляем как были)
+# --- ОСТАЛЬНЫЕ НАСТРОЙКИ ---
 @router.callback_query(F.data == "admin:survey")
 async def survey_menu(call: CallbackQuery, child, bot_admin):
     if not bot_admin: return await call.answer("Нет прав")
@@ -551,7 +552,8 @@ async def save_question(message: Message, state: FSMContext, child):
         session.add(q)
         await session.commit()
     await state.clear()
-    await message.answer("✅ Вопрос добавлен!")
+    # Выводим кнопки для добавления еще одного или выхода
+    await message.answer("✅ Вопрос добавлен! Что дальше?", reply_markup=question_added_kb())
 
 
 @router.callback_query(F.data == "admin:welcome")
@@ -582,7 +584,7 @@ async def link_menu(call: CallbackQuery, child, bot_admin):
     kb.button(text="⬅️ Назад", callback_data="admin:menu")
     kb.adjust(1)
     await safe_edit(call,
-                    f"🔗 <b>Настройка ссылки</b>\n\nТекущая ссылка (В начале ссылки должно обязательно быть https://t.me/):\n<code>{child.link_url or 'Не задана'}</code>\n\nРежим: {mode_text}",
+                    f"🔗 <b>Настройка ссылки</b>\n\nТекущая ссылка:\n<code>{child.link_url or 'Не задана'}</code>\n\nРежим: {mode_text}",
                     kb.as_markup())
     await call.answer()
 
