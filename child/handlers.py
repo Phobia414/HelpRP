@@ -7,7 +7,7 @@ from aiogram.exceptions import TelegramBadRequest
 from sqlalchemy import select
 from database import async_session
 from models import Role, SurveyQuestion, Application, BotAdmin, MotherConfig
-from keyboards import user_regions_kb, user_roles_in_region_kb, application_kb
+from keyboards import user_sections_kb, user_roles_in_section_kb, application_kb
 from child.states import SurveyStates
 
 router = Router()
@@ -17,8 +17,7 @@ async def ad_block(child) -> str:
     if child.ad_disabled: return ""
     async with async_session() as session:
         cfg = (await session.execute(select(MotherConfig).where(MotherConfig.id == 1))).scalar_one_or_none()
-        if cfg:
-            return f"\n\n──────────────\n{cfg.ad_text}"
+        if cfg: return f"\n\n──────────────\n{cfg.ad_text}"
     return ""
 
 
@@ -27,7 +26,10 @@ async def safe_edit(call: CallbackQuery, text: str, kb=None):
         await call.message.edit_text(text, reply_markup=kb, parse_mode="HTML")
     except TelegramBadRequest as e:
         if "message is not modified" not in str(e):
-            raise e
+            try:
+                await call.message.answer(text, reply_markup=kb, parse_mode="HTML")
+            except:
+                pass
 
 
 @router.message(CommandStart())
@@ -35,15 +37,12 @@ async def child_start(message: Message, child, state: FSMContext):
     await state.clear()
     text = (child.welcome_text or "Добро пожаловать!") + await ad_block(child)
     await message.answer(text)
-
     async with async_session() as session:
         roles = (
             await session.execute(select(Role).where(Role.bot_id == child.id, Role.is_hidden == False))).scalars().all()
-
     if not roles: return await message.answer("Пока нет доступных ролей.")
-
-    regions = sorted(list(set(r.region for r in roles)))
-    await message.answer("Выбери регион:", reply_markup=user_regions_kb(regions))
+    sections = sorted(list(set(r.region for r in roles)))
+    await message.answer("Выбери раздел:", reply_markup=user_sections_kb(sections))
 
 
 @router.callback_query(F.data == "child:back_to_menu")
@@ -52,19 +51,18 @@ async def back_to_menu(call: CallbackQuery, state: FSMContext, child):
     async with async_session() as session:
         roles = (
             await session.execute(select(Role).where(Role.bot_id == child.id, Role.is_hidden == False))).scalars().all()
-    regions = sorted(list(set(r.region for r in roles)))
-    await safe_edit(call, "Выбери регион:", user_regions_kb(regions))
+    sections = sorted(list(set(r.region for r in roles)))
+    await safe_edit(call, "Выбери раздел:", user_sections_kb(sections))
     await call.answer()
 
 
-@router.callback_query(F.data.startswith("child:user_region:"))
-async def show_region_roles(call: CallbackQuery, child):
-    region = call.data.split(":", 2)[2]
+@router.callback_query(F.data.startswith("child:user_section:"))
+async def show_section_roles(call: CallbackQuery, child):
+    section = call.data.split(":", 2)[2]
     async with async_session() as session:
-        roles = (await session.execute(select(Role).where(Role.bot_id == child.id, Role.region == region,
+        roles = (await session.execute(select(Role).where(Role.bot_id == child.id, Role.region == section,
                                                           Role.is_hidden == False))).scalars().all()
-
-    await safe_edit(call, f"📍 Роли в регионе <b>{region}</b>:", user_roles_in_region_kb(region, roles))
+    await safe_edit(call, f"📍 Роли в разделе <b>{section}</b>:", user_roles_in_section_kb(section, roles))
     await call.answer()
 
 
@@ -102,11 +100,14 @@ async def _ask_question(call: CallbackQuery, question: SurveyQuestion, index: in
         kb = InlineKeyboardBuilder()
         for b in buttons:
             kb.button(text=b, callback_data=f"child:answer:{b}")
-        kb.button(text="⬅️ Назад", callback_data="child:back_to_menu")
+        kb.button(text="⬅️ Отмена", callback_data="child:back_to_menu")
         kb.adjust(2)
         await safe_edit(call, f"Вопрос {index + 1}/{total}: {question.text}", kb.as_markup())
     else:
-        await safe_edit(call, f"Вопрос {index + 1}/{total}: {question.text}\n\n(Отправь ответ текстом)")
+        from aiogram.utils.keyboard import InlineKeyboardBuilder
+        kb = InlineKeyboardBuilder()
+        kb.button(text="⬅️ Отмена", callback_data="child:back_to_menu")
+        await safe_edit(call, f"Вопрос {index + 1}/{total}: {question.text}\n\n(Отправь ответ текстом)", kb.as_markup())
 
 
 @router.message(SurveyStates.waiting_for_template_survey)
@@ -165,7 +166,7 @@ def _confirm_kb():
     from aiogram.utils.keyboard import InlineKeyboardBuilder
     kb = InlineKeyboardBuilder()
     kb.button(text="✅ Отправить", callback_data="child:submit_app")
-    kb.button(text="⬅️ Изменить", callback_data="child:back_to_menu")
+    kb.button(text="⬅️ Отмена", callback_data="child:back_to_menu")
     kb.adjust(2)
     return kb.as_markup()
 

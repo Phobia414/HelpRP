@@ -1,15 +1,20 @@
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 from aiogram.types import InlineKeyboardMarkup
 
-def mother_menu_kb(is_admin: bool) -> InlineKeyboardMarkup:
+# Меню для обычного пользователя (владельца дочернего бота)
+def user_menu_kb() -> InlineKeyboardMarkup:
     kb = InlineKeyboardBuilder()
-    if is_admin:
-        kb.button(text="➕ Подключить бота", callback_data="mother:add_bot")
-        kb.button(text="⚙️ Мои боты", callback_data="mother:my_bots")
-        kb.button(text="📢 Реклама", callback_data="mother:ads")
-        kb.button(text="📣 Рассылка", callback_data="mother:broadcast")
-    else:
-        kb.button(text="ℹ️ Информация", callback_data="mother:info")
+    kb.button(text="➕ Подключить бота", callback_data="mother:add_bot")
+    kb.button(text="⚙️ Мои боты", callback_data="mother:my_bots")
+    kb.adjust(1)
+    return kb.as_markup()
+
+# Меню для тебя (Владельца платформы)
+def admin_menu_kb() -> InlineKeyboardMarkup:
+    kb = InlineKeyboardBuilder()
+    kb.button(text="⚙️ Все боты", callback_data="mother:all_bots")
+    kb.button(text="📢 Реклама", callback_data="mother:ads")
+    kb.button(text="📣 Рассылка", callback_data="mother:broadcast")
     kb.adjust(1)
     return kb.as_markup()
 
@@ -31,45 +36,44 @@ def child_admin_menu_kb(is_main: bool, perms: dict, ad_disabled: bool) -> Inline
     kb.adjust(1)
     return kb.as_markup()
 
-# --- АДМИНСКИЕ РЕГИОНЫ ---
-def admin_regions_kb(regions: list) -> InlineKeyboardMarkup:
+# --- АДМИНСКИЕ РАЗДЕЛЫ ---
+def admin_sections_kb(sections: list) -> InlineKeyboardMarkup:
     kb = InlineKeyboardBuilder()
-    # Добавляем кнопку для ролей без региона, если они есть или для создания
-    kb.button(text="📍 Без региона", callback_data="admin:region:Без региона")
-    for r in regions:
-        if r.name != "Без региона":
-            kb.button(text=f"📍 {r.name}", callback_data=f"admin:region:{r.name}")
-    kb.button(text="➕ Создать регион", callback_data="admin:region_add")
+    kb.button(text="📍 Без раздела", callback_data="admin:section:Без раздела")
+    for r in sections:
+        if r.name != "Без раздела":
+            kb.button(text=f"📍 {r.name}", callback_data=f"admin:section:{r.name}")
+    kb.button(text="➕ Создать раздел", callback_data="admin:section_add")
     kb.button(text="⬅️ Назад в меню", callback_data="admin:menu")
     kb.adjust(1)
     return kb.as_markup()
 
-def admin_roles_in_region_kb(region: str, roles: list) -> InlineKeyboardMarkup:
+def admin_roles_in_section_kb(section: str, roles: list) -> InlineKeyboardMarkup:
     kb = InlineKeyboardBuilder()
     for r in roles:
         status = "🔴" if r.is_taken else "🟢"
         hidden = "👁" if r.is_hidden else ""
         kb.button(text=f"{status} {r.name} {hidden}", callback_data=f"admin:role_edit:{r.id}")
-    kb.button(text="➕ Добавить роль", callback_data=f"admin:role_add:{region}")
-    kb.button(text="➕ Массовое добавление", callback_data=f"admin:role_bulk:{region}")
-    kb.button(text="⬅️ Назад к регионам", callback_data="admin:roles")
+    kb.button(text="➕ Добавить роль", callback_data=f"admin:role_add:{section}")
+    kb.button(text="➕ Массовое добавление", callback_data=f"admin:role_bulk:{section}")
+    kb.button(text="⬅️ Назад к разделам", callback_data="admin:roles")
     kb.adjust(1)
     return kb.as_markup()
 
-# --- ПОЛЬЗОВАТЕЛЬСКИЕ РЕГИОНЫ ---
-def user_regions_kb(regions: list) -> InlineKeyboardMarkup:
+# --- ПОЛЬЗОВАТЕЛЬСКИЕ РАЗДЕЛЫ ---
+def user_sections_kb(sections: list) -> InlineKeyboardMarkup:
     kb = InlineKeyboardBuilder()
-    for r in regions:
-        kb.button(text=f"📍 {r}", callback_data=f"child:user_region:{r}")
+    for r in sections:
+        kb.button(text=f"📍 {r}", callback_data=f"child:user_section:{r}")
     kb.adjust(1)
     return kb.as_markup()
 
-def user_roles_in_region_kb(region: str, roles: list) -> InlineKeyboardMarkup:
+def user_roles_in_section_kb(section: str, roles: list) -> InlineKeyboardMarkup:
     kb = InlineKeyboardBuilder()
     for role in roles:
         suffix = " (занята)" if role.is_taken else ""
         kb.button(text=f"{role.name}{suffix}", callback_data=f"child:select_role:{role.id}")
-    kb.button(text="⬅️ Назад к регионам", callback_data="child:back_to_menu")
+    kb.button(text="⬅️ Назад к разделам", callback_data="child:back_to_menu")
     kb.adjust(1)
     return kb.as_markup()
 

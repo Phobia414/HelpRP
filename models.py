@@ -58,7 +58,7 @@ class Role(Base):
     __tablename__ = "roles"
     id = Column(Integer, primary_key=True)
     bot_id = Column(Integer, ForeignKey("child_bots.id", ondelete="CASCADE"), nullable=False)
-    region = Column(String(64), default="Без региона")
+    region = Column(String(64), default="Без раздела")
     name = Column(String(128), nullable=False)
     role_type = Column(String(16), default="canon")
     is_hidden = Column(Boolean, default=False)
