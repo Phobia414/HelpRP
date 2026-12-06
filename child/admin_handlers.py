@@ -1,3 +1,4 @@
+import logging
 from aiogram import Router, F
 from aiogram.types import CallbackQuery, Message
 from aiogram.filters import Command
@@ -28,12 +29,18 @@ def perms(bot_admin) -> dict:
     }
 
 
+# Защищенная функция редактирования (не падает, если сообщение старое)
 async def safe_edit(call: CallbackQuery, text: str, kb=None):
     try:
         await call.message.edit_text(text, reply_markup=kb, parse_mode="HTML")
     except TelegramBadRequest as e:
         if "message is not modified" not in str(e):
-            raise e
+            logging.warning(f"Не удалось изменить сообщение: {e}")
+            try:
+                # Если сообщение слишком старое, шлем новое
+                await call.message.answer(text, reply_markup=kb, parse_mode="HTML")
+            except:
+                pass
 
 
 @router.message(Command("admin"))
@@ -346,7 +353,7 @@ async def link_toggle_mode(call: CallbackQuery, child, bot_admin):
         bot = (await session.execute(select(ChildBot).where(ChildBot.id == child.id))).scalar_one()
         bot.link_mode = "manual" if bot.link_mode == "auto" else "auto"
         await session.commit()
-        child = bot  # Обновляем локально для отображения
+        child = bot
     await link_menu(call, child, bot_admin)
 
 
@@ -479,23 +486,34 @@ async def accept_application(call: CallbackQuery, child, bot_admin):
     app_id = int(call.data.split(":")[2])
     async with async_session() as session:
         app = (await session.execute(select(Application).where(Application.id == app_id))).scalar_one_or_none()
-        if not app or app.status != "pending": return await call.answer("Уже обработано", show_alert=True)
+        if not app:
+            return await call.answer("Заявка не найдена", show_alert=True)
+        if app.status != "pending":
+            # Понятное сообщение об ошибке
+            status_ru = "принята" if app.status == "accepted" else "отклонена"
+            return await call.answer(f"Заявка уже {status_ru}", show_alert=True)
+
         app.status = "accepted"
         await session.commit()
 
-        # ИСПРАВЛЕНИЕ: Выдача ссылки в зависимости от режима
         player_msg = f"🎉 Твоя заявка принята!\nРоль: {app.role_name}\n"
-
+        kb = None
         if child.link_mode == "auto" and child.link_url:
             player_msg += f"\n🔗 <b>Ссылка для входа:</b>\n{child.link_url}"
             kb = InlineKeyboardBuilder().button(text="🚀 Перейти", url=child.link_url).as_markup()
-            await call.bot.send_message(app.player_id, player_msg, reply_markup=kb)
         else:
             player_msg += "\nОжидайте, администратор свяжется с вами и отправит ссылку."
-            await call.bot.send_message(app.player_id, player_msg)
+
+        # Сразу отвечаем на кнопку, чтобы она не висела
+        await call.answer("Принято")
+
+        # Пытаемся отправить сообщение игроку (если он не заблокировал бота)
+        try:
+            await call.bot.send_message(app.player_id, player_msg, reply_markup=kb)
+        except Exception as e:
+            logging.error(f"Не удалось отправить сообщение игроку {app.player_id}: {e}")
 
     await safe_edit(call, f"✅ Заявка #{app_id} принята.")
-    await call.answer("Принято")
 
 
 @router.callback_query(F.data.startswith("child:decline:"))
@@ -503,15 +521,27 @@ async def decline_application(call: CallbackQuery, child, bot_admin):
     if not bot_admin: return await call.answer("Нет прав")
     if not (bot_admin.is_main or perms(bot_admin).get("can_decline")): return await call.answer("Нет прав",
                                                                                                 show_alert=True)
+
     app_id = int(call.data.split(":")[2])
     async with async_session() as session:
         app = (await session.execute(select(Application).where(Application.id == app_id))).scalar_one_or_none()
-        if not app or app.status != "pending": return await call.answer("Уже обработано", show_alert=True)
+        if not app:
+            return await call.answer("Заявка не найдена", show_alert=True)
+        if app.status != "pending":
+            status_ru = "принята" if app.status == "accepted" else "отклонена"
+            return await call.answer(f"Заявка уже {status_ru}", show_alert=True)
+
         app.status = "declined"
         await session.commit()
+
+        await call.answer("Отклонено")
+
+        try:
+            await call.bot.send_message(app.player_id, f"❌ Заявка #{app_id} отклонена.")
+        except Exception as e:
+            logging.error(f"Не удалось отправить сообщение игроку {app.player_id}: {e}")
+
     await safe_edit(call, f"❌ Заявка #{app_id} отклонена.")
-    await call.answer("Отклонено")
-    await call.bot.send_message(app.player_id, f"Заявка #{app_id} отклонена.")
 
 
 # --- ОТКЛЮЧЕНИЕ РЕКЛАМЫ ---
