@@ -1,6 +1,7 @@
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 from aiogram.types import InlineKeyboardMarkup
 
+
 def main_menu_kb(has_children: bool = False) -> InlineKeyboardMarkup:
     kb = InlineKeyboardBuilder()
     kb.button(text="➕ Подключить бота", callback_data="mother:add_bot")
@@ -10,19 +11,23 @@ def main_menu_kb(has_children: bool = False) -> InlineKeyboardMarkup:
     kb.adjust(1)
     return kb.as_markup()
 
-def child_admin_menu_kb(is_main: bool, perms: dict) -> InlineKeyboardMarkup:
+
+def child_admin_menu_kb(bot_admin) -> InlineKeyboardMarkup:
     kb = InlineKeyboardBuilder()
-    if is_main or perms.get("can_edit_roles"):
-        kb.button(text="🎭 Роли", callback_data="child:roles")
-    if is_main or perms.get("can_edit_survey"):
-        kb.button(text="📝 Анкета", callback_data="child:survey")
-    if is_main or perms.get("can_edit_welcome"):
-        kb.button(text="✏️ Приветствие", callback_data="child:welcome")
-    if is_main or perms.get("can_manage_admins"):
-        kb.button(text="👥 Админы", callback_data="child:admins")
     kb.button(text="📥 Заявки", callback_data="child:apps")
+
+    if bot_admin.is_main or bot_admin.can_edit_welcome:
+        kb.button(text="✏️ Приветствие", callback_data="child:welcome")
+    if bot_admin.is_main or bot_admin.can_edit_roles:
+        kb.button(text="🎭 Роли", callback_data="child:roles")
+    if bot_admin.is_main or bot_admin.can_edit_survey:
+        kb.button(text="📝 Анкета", callback_data="child:survey")
+    if bot_admin.is_main or bot_admin.can_manage_admins:
+        kb.button(text="👥 Админы", callback_data="child:admins")
+
     kb.adjust(1)
     return kb.as_markup()
+
 
 def role_select_kb(roles: list) -> InlineKeyboardMarkup:
     kb = InlineKeyboardBuilder()
@@ -34,11 +39,13 @@ def role_select_kb(roles: list) -> InlineKeyboardMarkup:
     kb.adjust(1)
     return kb.as_markup()
 
-def application_kb(app_id: int, perms: dict) -> InlineKeyboardMarkup:
+
+def application_kb(app_id: int, bot_admin) -> InlineKeyboardMarkup:
     kb = InlineKeyboardBuilder()
-    if perms.get("can_accept", True):
+    if bot_admin.is_main or bot_admin.can_accept:
         kb.button(text="✅ Принять", callback_data=f"child:accept:{app_id}")
-    if perms.get("can_decline", True):
+    if bot_admin.is_main or bot_admin.can_decline:
         kb.button(text="❌ Отклонить", callback_data=f"child:decline:{app_id}")
-    kb.adjust(2)
+    kb.button(text="⬅️ Назад", callback_data="child:apps")
+    kb.adjust(2, 1)
     return kb.as_markup()
