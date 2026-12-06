@@ -10,46 +10,57 @@ def main_menu_kb(has_children: bool = False) -> InlineKeyboardMarkup:
     kb.adjust(1)
     return kb.as_markup()
 
-def child_admin_menu_kb(bot_admin) -> InlineKeyboardMarkup:
+def child_admin_menu_kb(is_main: bool, perms: dict) -> InlineKeyboardMarkup:
     kb = InlineKeyboardBuilder()
-    kb.button(text="📥 Заявки", callback_data="child:apps")
-    kb.button(text="✏️ Приветствие", callback_data="child:welcome")
-    kb.button(text="🎭 Роли", callback_data="child:roles")
-    kb.button(text="📝 Анкета", callback_data="child:survey")
-    kb.button(text="🔗 Настройка ссылки", callback_data="child:link_settings") # Добавлено
-    kb.button(text="👥 Админы", callback_data="child:admins") # Добавлено
-    kb.adjust(2)
+    if is_main or perms.get("can_edit_roles"):
+        kb.button(text="🎭 Роли", callback_data="admin:roles")
+    if is_main or perms.get("can_edit_survey"):
+        kb.button(text="📝 Анкета", callback_data="admin:survey")
+    if is_main or perms.get("can_edit_welcome"):
+        kb.button(text="✏️ Приветствие", callback_data="admin:welcome")
+    if is_main or perms.get("can_edit_link"):
+        kb.button(text="🔗 Выдача ссылки", callback_data="admin:link_mode")
+    if is_main or perms.get("can_manage_admins"):
+        kb.button(text="👥 Админы", callback_data="admin:admins")
+    kb.button(text="📥 Заявки", callback_data="admin:apps")
+    kb.adjust(1)
     return kb.as_markup()
 
-def category_select_kb(categories: list) -> InlineKeyboardMarkup:
+def admin_regions_kb(regions: list) -> InlineKeyboardMarkup:
     kb = InlineKeyboardBuilder()
-    for cat in categories:
-        kb.button(text=cat, callback_data=f"child:cat:{cat}")
-    kb.button(text="⬅️ Назад", callback_data="child:back_to_menu")
+    for r in regions:
+        kb.button(text=f"📍 {r}", callback_data=f"admin:region:{r}")
+    kb.button(text="⬅️ Назад в меню", callback_data="admin:menu")
+    kb.adjust(1)
+    return kb.as_markup()
+
+def admin_roles_in_region_kb(region: str, roles: list) -> InlineKeyboardMarkup:
+    kb = InlineKeyboardBuilder()
+    for r in roles:
+        status = "🔴" if r.is_taken else "🟢"
+        hidden = "👁" if r.is_hidden else ""
+        kb.button(text=f"{status} {r.name} {hidden}", callback_data=f"admin:role_edit:{r.id}")
+    kb.button(text="➕ Добавить роль", callback_data=f"admin:role_add:{region}")
+    kb.button(text="⬅️ Назад к регионам", callback_data="admin:roles")
     kb.adjust(1)
     return kb.as_markup()
 
 def role_select_kb(roles: list) -> InlineKeyboardMarkup:
     kb = InlineKeyboardBuilder()
     for role in roles:
-        if role.is_hidden or role.is_taken:
+        if role.is_hidden:
             continue
-        kb.button(text=role.name, callback_data=f"child:select_role:{role.id}")
+        suffix = " (занята)" if role.is_taken else ""
+        kb.button(text=f"[{role.region}] {role.name}{suffix}", callback_data=f"child:select_role:{role.id}")
     kb.button(text="⬅️ Назад", callback_data="child:back_to_menu")
+    kb.adjust(1)
+    return kb.as_markup()
+
+def application_kb(app_id: int, perms: dict) -> InlineKeyboardMarkup:
+    kb = InlineKeyboardBuilder()
+    if perms.get("can_accept", True):
+        kb.button(text="✅ Принять", callback_data=f"child:accept:{app_id}")
+    if perms.get("can_decline", True):
+        kb.button(text="❌ Отклонить", callback_data=f"child:decline:{app_id}")
     kb.adjust(2)
-    return kb.as_markup()
-
-def application_kb(app_id: int, bot_admin) -> InlineKeyboardMarkup:
-    kb = InlineKeyboardBuilder()
-    kb.button(text="✅ Принять", callback_data=f"child:accept:{app_id}")
-    kb.button(text="❌ Отклонить", callback_data=f"child:decline:{app_id}")
-    if bot_admin.is_main or bot_admin.can_message_players:
-        kb.button(text="💬 Написать игроку", callback_data=f"child:msg_player:{app_id}") # Добавлено
-    kb.button(text="⬅️ Назад", callback_data="child:apps")
-    kb.adjust(2, 1, 1)
-    return kb.as_markup()
-
-def reply_to_admin_kb() -> InlineKeyboardMarkup:
-    kb = InlineKeyboardBuilder()
-    kb.button(text="💬 Ответить админу", callback_data="child:reply_to_admin")
     return kb.as_markup()

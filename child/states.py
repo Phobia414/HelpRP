@@ -6,6 +6,10 @@ class SurveyStates(StatesGroup):
     waiting_for_question_answer = State()
     waiting_for_confirm = State()
 
+class AdminStates(StatesGroup):
+    waiting_role_name = State()
+    waiting_role_region = State()
+
 class AdminEditStates(StatesGroup):
     waiting_for_welcome_text = State()
     waiting_for_template_text = State()

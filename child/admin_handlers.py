@@ -1,480 +1,411 @@
-import json
 from aiogram import Router, F
 from aiogram.types import CallbackQuery, Message
 from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
+from aiogram.exceptions import TelegramBadRequest
+from aiogram.utils.keyboard import InlineKeyboardBuilder
 from sqlalchemy import select, delete
 from database import async_session
-from models import Application, ChildBot, Role, SurveyQuestion, BotAdmin
-from keyboards import child_admin_menu_kb, application_kb
-from child.states import AdminEditStates
-from aiogram.utils.keyboard import InlineKeyboardBuilder
+from models import Application, Role, SurveyQuestion, BotAdmin, ChildBot
+from keyboards import child_admin_menu_kb, admin_regions_kb, admin_roles_in_region_kb, application_kb
+from child.states import AdminStates
 
 router = Router()
 
 
-def get_admin_menu_text(child):
-    return f"⚙️ **Админ-панель** @{child.username}"
+def perms(bot_admin) -> dict:
+    if not bot_admin: return {}
+    return {
+        "can_accept": bot_admin.can_accept,
+        "can_decline": bot_admin.can_decline,
+        "can_message_players": bot_admin.can_message_players,
+        "can_edit_roles": bot_admin.can_edit_roles,
+        "can_edit_survey": bot_admin.can_edit_survey,
+        "can_edit_welcome": bot_admin.can_edit_welcome,
+        "can_edit_link": bot_admin.can_edit_link_mode,
+        "can_manage_admins": bot_admin.can_manage_admins,
+    }
 
 
+async def safe_edit(call: CallbackQuery, text: str, kb=None):
+    try:
+        await call.message.edit_text(text, reply_markup=kb, parse_mode="HTML")
+    except TelegramBadRequest as e:
+        if "message is not modified" not in str(e):
+            raise e
+
+
+# --- ГЛАВНОЕ МЕНЮ ---
 @router.message(Command("admin"))
 async def admin_menu(message: Message, child, bot_admin):
-    if not bot_admin:
-        return await message.answer("⛔ У вас нет прав администратора в этом боте.")
-    await message.answer(get_admin_menu_text(child), reply_markup=child_admin_menu_kb(bot_admin))
+    if not bot_admin: return await message.answer("⛔ Нет прав.")
+    await message.answer(f"⚙️ Админ-панель @{child.username}",
+                         reply_markup=child_admin_menu_kb(bot_admin.is_main, perms(bot_admin)))
 
 
-@router.callback_query(F.data == "child:menu")
-async def back_to_menu(call: CallbackQuery, child, bot_admin):
-    if not bot_admin: return await call.answer("Нет прав", show_alert=True)
-    await call.message.edit_text(get_admin_menu_text(child), reply_markup=child_admin_menu_kb(bot_admin))
+@router.callback_query(F.data == "admin:menu")
+async def back_to_admin_menu(call: CallbackQuery, child, bot_admin):
+    await safe_edit(call, f"⚙️ Админ-панель @{child.username}",
+                    child_admin_menu_kb(bot_admin.is_main, perms(bot_admin)))
     await call.answer()
-
-
-# --- СВЯЗЬ С ИГРОКОМ ---
-@router.callback_query(F.data.startswith("child:msg_player:"))
-async def msg_player(call: CallbackQuery, state: FSMContext):
-    app_id = int(call.data.split(":")[2])
-    await state.set_state(AdminEditStates.waiting_for_player_message)
-    await state.update_data(target_app_id=app_id)
-
-    kb = InlineKeyboardBuilder()
-    kb.button(text="⬅️ Отмена", callback_data="child:menu")
-    await call.message.edit_text("Отправь текст, который хочешь передать игроку:", reply_markup=kb.as_markup())
-    await call.answer()
-
-
-@router.message(AdminEditStates.waiting_for_player_message)
-async def send_msg_to_player(message: Message, state: FSMContext):
-    data = await state.get_data()
-    app_id = data.get("target_app_id")
-    await state.clear()
-
-    async with async_session() as session:
-        app = (await session.execute(select(Application).where(Application.id == app_id))).scalar_one_or_none()
-
-    if not app: return await message.answer("Заявка не найдена.")
-
-    try:
-        from keyboards import reply_to_admin_kb
-        await message.bot.send_message(app.player_id, f"💬 **Сообщение от админа:**\n\n{message.text}",
-                                       reply_markup=reply_to_admin_kb())
-        await message.answer("✅ Сообщение отправлено игроку!")
-    except:
-        await message.answer("❌ Не удалось отправить (возможно, игрок заблокировал бота).")
-
-
-# --- НАСТРОЙКА ССЫЛКИ ---
-@router.callback_query(F.data == "child:link_settings")
-async def link_settings(call: CallbackQuery, child, bot_admin):
-    if not bot_admin: return await call.answer("Нет прав", show_alert=True)
-
-    kb = InlineKeyboardBuilder()
-    mode = "Авто" if child.link_mode == "auto" else "Вручную"
-    kb.button(text=f"Режим: {mode}", callback_data="child:link_toggle")
-    kb.button(text="✏️ Изменить ссылку", callback_data="child:link_edit")
-    kb.button(text="⬅️ Назад", callback_data="child:menu")
-    kb.adjust(1)
-
-    link = child.link_url or "Не задана"
-    await call.message.edit_text(f"🔗 **Настройка ссылки**\n\nСсылка: `{link}`\nРежим: {mode}",
-                                 reply_markup=kb.as_markup())
-    await call.answer()
-
-
-@router.callback_query(F.data == "child:link_toggle")
-async def link_toggle(call: CallbackQuery, child, bot_admin):
-    async with async_session() as session:
-        c = (await session.execute(select(ChildBot).where(ChildBot.id == child.id))).scalar_one()
-        c.link_mode = "manual" if c.link_mode == "auto" else "auto"
-        await session.commit()
-    await link_settings(call, c, bot_admin)
-    await call.answer("Режим изменен!")
-
-
-@router.callback_query(F.data == "child:link_edit")
-async def link_edit(call: CallbackQuery, state: FSMContext):
-    await state.set_state(AdminEditStates.waiting_for_link_url)
-    kb = InlineKeyboardBuilder()
-    kb.button(text="⬅️ Отмена", callback_data="child:link_settings")
-    await call.message.edit_text("Отправь ссылку (начинается с https://t.me/...):", reply_markup=kb.as_markup())
-    await call.answer()
-
-
-@router.message(AdminEditStates.waiting_for_link_url)
-async def save_link(message: Message, state: FSMContext, child, bot_admin):
-    async with async_session() as session:
-        c = (await session.execute(select(ChildBot).where(ChildBot.id == child.id))).scalar_one()
-        c.link_url = message.text
-        await session.commit()
-    await state.clear()
-    await message.answer("✅ Ссылка обновлена!")
-    await admin_menu(message, child, bot_admin)
-
-
-# --- АДМИНЫ ---
-@router.callback_query(F.data == "child:admins")
-async def menu_admins(call: CallbackQuery, child, bot_admin):
-    if not bot_admin.is_main: return await call.answer("Только главный админ", show_alert=True)
-    async with async_session() as session:
-        admins = (await session.execute(select(BotAdmin).where(BotAdmin.bot_id == child.id))).scalars().all()
-
-    kb = InlineKeyboardBuilder()
-    kb.button(text="➕ Добавить админа по ID", callback_data="child:add_admin")
-    for a in admins:
-        role = "👑 Главный" if a.is_main else "🛡 Админ"
-        if not a.is_main:
-            kb.button(text=f"❌ Удалить {a.user_id} ({role})", callback_data=f"child:del_admin:{a.id}")
-    kb.button(text="⬅️ Назад", callback_data="child:menu")
-    kb.adjust(1)
-    await call.message.edit_text("👥 **Список админов:**", reply_markup=kb.as_markup())
-    await call.answer()
-
-
-@router.callback_query(F.data == "child:add_admin")
-async def add_admin_start(call: CallbackQuery, state: FSMContext):
-    await state.set_state(AdminEditStates.waiting_for_admin_id)
-    kb = InlineKeyboardBuilder()
-    kb.button(text="⬅️ Отмена", callback_data="child:admins")
-    await call.message.edit_text("Отправь Telegram ID нового админа (узнать можно в @userinfobot):",
-                                 reply_markup=kb.as_markup())
-    await call.answer()
-
-
-@router.message(AdminEditStates.waiting_for_admin_id)
-async def save_admin(message: Message, state: FSMContext, child, bot_admin):
-    if not message.text.isdigit(): return await message.answer("ID должен состоять только из цифр!")
-    uid = int(message.text)
-    async with async_session() as session:
-        existing = (await session.execute(
-            select(BotAdmin).where(BotAdmin.bot_id == child.id, BotAdmin.user_id == uid))).scalar_one_or_none()
-        if existing: return await message.answer("Этот человек уже админ.")
-        session.add(BotAdmin(bot_id=child.id, user_id=uid))
-        await session.commit()
-    await state.clear()
-    await message.answer("✅ Админ добавлен!")
-    await menu_admins(message, child, bot_admin)
-
-
-@router.callback_query(F.data.startswith("child:del_admin:"))
-async def del_admin(call: CallbackQuery, child, bot_admin):
-    adm_id = int(call.data.split(":")[2])
-    async with async_session() as session:
-        await session.execute(delete(BotAdmin).where(BotAdmin.id == adm_id, BotAdmin.is_main == False))
-        await session.commit()
-    await call.answer("Удален!")
-    await menu_admins(call, child, bot_admin)
 
 
 # --- РОЛИ ---
-@router.callback_query(F.data == "child:roles")
-async def menu_roles(call: CallbackQuery, child, bot_admin):
-    if not bot_admin: return await call.answer("Нет прав", show_alert=True)
+@router.callback_query(F.data == "admin:roles")
+async def list_regions(call: CallbackQuery, child, bot_admin):
+    if not (bot_admin.is_main or perms(bot_admin)["can_edit_roles"]): return await call.answer("Нет прав",
+                                                                                               show_alert=True)
     async with async_session() as session:
         roles = (await session.execute(select(Role).where(Role.bot_id == child.id))).scalars().all()
-
-    kb = InlineKeyboardBuilder()
-    kb.button(text="➕ Добавить 1 роль", callback_data="child:add_role")
-    kb.button(text="📦 Автодобавление (списком)", callback_data="child:bulk_add_roles")  # Добавлено
-    for r in roles:
-        st = "🔴" if r.is_taken else "🟢"
-        cat = f"[{r.category}] " if r.category else ""
-        kb.button(text=f"{st} {cat}{r.name}", callback_data=f"child:manage_role:{r.id}")
-    kb.button(text="⬅️ Назад", callback_data="child:menu")
-    kb.adjust(2, 1)
-    await call.message.edit_text("🎭 **Роли флуда**\n🟢 - Свободна, 🔴 - Занята:", reply_markup=kb.as_markup())
+    regions = sorted(list(set(r.region for r in roles)))
+    if not regions: regions = ["Мондштадт", "Лиюэ", "Инадзума", "Сумеру", "Фонтейн", "НПС"]
+    await safe_edit(call, "📍 Выбери регион для управления ролями:", admin_regions_kb(regions))
     await call.answer()
 
 
-@router.callback_query(F.data == "child:bulk_add_roles")
-async def bulk_add_start(call: CallbackQuery, state: FSMContext):
-    await state.set_state(AdminEditStates.waiting_for_role_bulk)
-    kb = InlineKeyboardBuilder()
-    kb.button(text="⬅️ Отмена", callback_data="child:roles")
-    await call.message.edit_text(
-        "Отправь роли одним сообщением, разделяя их запятой или с новой строки.\n"
-        "**Пример:**\nАяка, Дилюк, Кэцин\n\n"
-        "Для категорий используй формат:\n"
-        "**Мондштадт:** Дилюк, Джинн, Кли\n"
-        "**Ли Юэ:** Чжун Ли, Ху Тао",
-        reply_markup=kb.as_markup()
-    )
-    await call.answer()
-
-
-@router.message(AdminEditStates.waiting_for_role_bulk)
-async def bulk_add_save(message: Message, state: FSMContext, child, bot_admin):
-    text = message.text.strip()
-    lines = text.split('\n')
-    added_count = 0
-
+@router.callback_query(F.data.startswith("admin:region:"))
+async def list_roles_in_region(call: CallbackQuery, child):
+    region = call.data.split(":", 2)[2]
     async with async_session() as session:
-        for line in lines:
-            if not line.strip(): continue
-            category = None
-            roles_str = line
+        roles = (
+            await session.execute(select(Role).where(Role.bot_id == child.id, Role.region == region))).scalars().all()
+    text = f"🎭 Роли в регионе <b>{region}</b>\n🟢 - свободна, 🔴 - занята\nНажми на роль для редактирования:"
+    await safe_edit(call, text, admin_roles_in_region_kb(region, roles))
+    await call.answer()
 
-            if ':' in line:
-                parts = line.split(':', 1)
-                category = parts[0].strip()
-                roles_str = parts[1]
 
-            roles_list = [r.strip() for r in roles_str.split(',') if r.strip()]
-            for r_name in roles_list:
-                session.add(Role(bot_id=child.id, name=r_name, category=category))
-                added_count += 1
+@router.callback_query(F.data.startswith("admin:role_add:"))
+async def add_role_start(call: CallbackQuery, state: FSMContext, bot_admin):
+    if not (bot_admin.is_main or perms(bot_admin)["can_edit_roles"]): return await call.answer("Нет прав",
+                                                                                               show_alert=True)
+    region = call.data.split(":", 2)[2]
+    await state.update_data(new_role_region=region)
+    await state.set_state(AdminStates.waiting_role_name)
+    await safe_edit(call, f"Пришли название новой роли для региона <b>{region}</b>:")
+    await call.answer()
+
+
+@router.message(AdminStates.waiting_role_name)
+async def save_role_name(message: Message, state: FSMContext, child):
+    data = await state.get_data()
+    region = data["new_role_region"]
+    async with async_session() as session:
+        role = Role(bot_id=child.id, name=message.text, region=region)
+        session.add(role)
         await session.commit()
-
     await state.clear()
-    await message.answer(f"✅ Добавлено ролей: {added_count}")
-    await menu_admins(message, child, bot_admin)  # Возврат в меню (роли)
-
-
-@router.callback_query(F.data.startswith("child:manage_role:"))
-async def manage_role(call: CallbackQuery, child, bot_admin):
-    r_id = int(call.data.split(":")[2])
+    await message.answer(f"✅ Роль <b>{message.text}</b> добавлена!")
     async with async_session() as session:
-        r = (await session.execute(select(Role).where(Role.id == r_id))).scalar_one_or_none()
+        roles = (
+            await session.execute(select(Role).where(Role.bot_id == child.id, Role.region == region))).scalars().all()
+    await message.answer(f"🎭 Роли в регионе <b>{region}</b>:", reply_markup=admin_roles_in_region_kb(region, roles))
+
+
+@router.callback_query(F.data.startswith("admin:role_edit:"))
+async def edit_role_menu(call: CallbackQuery, child, bot_admin):
+    if not (bot_admin.is_main or perms(bot_admin)["can_edit_roles"]): return await call.answer("Нет прав",
+                                                                                               show_alert=True)
+    role_id = int(call.data.split(":")[2])
+    async with async_session() as session:
+        role = (await session.execute(select(Role).where(Role.id == role_id))).scalar_one_or_none()
+        if not role: return await call.answer("Не найдена", show_alert=True)
 
     kb = InlineKeyboardBuilder()
-    stat = "Сделать Свободной" if r.is_taken else "Сделать Занятой"
-    kb.button(text=stat, callback_data=f"child:role_stat:{r.id}")
-    kb.button(text="🗑 Удалить", callback_data=f"child:del_role:{r.id}")
-    kb.button(text="⬅️ Назад", callback_data="child:roles")
+    status_text = "Сделать свободной" if role.is_taken else "Сделать занятой"
+    kb.button(text=f"🔄 {status_text}", callback_data=f"admin:role_toggle_taken:{role.id}")
+    kb.button(text=f"👁 Скрыть/Показать", callback_data=f"admin:role_toggle_hidden:{role.id}")
+    kb.button(text="🗑 Удалить роль", callback_data=f"admin:role_del:{role.id}")
+    kb.button(text="⬅️ Назад", callback_data=f"admin:region:{role.region}")
     kb.adjust(1)
 
-    cat = r.category or "Без раздела"
-    await call.message.edit_text(f"Роль: **{r.name}**\nРаздел: {cat}\nСтатус: {'Занята' if r.is_taken else 'Свободна'}",
-                                 reply_markup=kb.as_markup())
+    await safe_edit(call,
+                    f"⚙️ Управление ролью <b>{role.name}</b>\nРегион: {role.region}\nЗанята: {'Да' if role.is_taken else 'Нет'}\nСкрыта: {'Да' if role.is_hidden else 'Нет'}",
+                    kb.as_markup())
     await call.answer()
 
 
-@router.callback_query(F.data.startswith("child:role_stat:"))
-async def change_role_stat(call: CallbackQuery, child, bot_admin):
-    r_id = int(call.data.split(":")[2])
+@router.callback_query(F.data.startswith("admin:role_toggle_taken:"))
+async def toggle_role_taken(call: CallbackQuery, child):
+    role_id = int(call.data.split(":")[2])
     async with async_session() as session:
-        r = (await session.execute(select(Role).where(Role.id == r_id))).scalar_one()
-        r.is_taken = not r.is_taken
+        role = (await session.execute(select(Role).where(Role.id == role_id))).scalar_one()
+        role.is_taken = not role.is_taken
         await session.commit()
-    await manage_role(call, child, bot_admin)
-    await call.answer("Статус изменен!")
+    await edit_role_menu(call, child, None)
 
 
-@router.callback_query(F.data == "child:add_role")
-async def add_role_start(call: CallbackQuery, state: FSMContext):
-    await state.set_state(AdminEditStates.waiting_for_role_name)
+@router.callback_query(F.data.startswith("admin:role_toggle_hidden:"))
+async def toggle_role_hidden(call: CallbackQuery, child):
+    role_id = int(call.data.split(":")[2])
+    async with async_session() as session:
+        role = (await session.execute(select(Role).where(Role.id == role_id))).scalar_one()
+        role.is_hidden = not role.is_hidden
+        await session.commit()
+    await edit_role_menu(call, child, None)
+
+
+@router.callback_query(F.data.startswith("admin:role_del:"))
+async def del_role(call: CallbackQuery, child):
+    role_id = int(call.data.split(":")[2])
+    async with async_session() as session:
+        role = (await session.execute(select(Role).where(Role.id == role_id))).scalar_one()
+        region = role.region
+        await session.execute(delete(Role).where(Role.id == role_id))
+        await session.commit()
+    await call.answer("Роль удалена", show_alert=True)
+    async with async_session() as session:
+        roles = (
+            await session.execute(select(Role).where(Role.bot_id == child.id, Role.region == region))).scalars().all()
+    await safe_edit(call, f"🎭 Роли в регионе <b>{region}</b>:", admin_roles_in_region_kb(region, roles))
+
+
+# --- АНКЕТА ---
+@router.callback_query(F.data == "admin:survey")
+async def survey_menu(call: CallbackQuery, child, bot_admin):
+    if not (bot_admin.is_main or perms(bot_admin)["can_edit_survey"]): return await call.answer("Нет прав",
+                                                                                                show_alert=True)
     kb = InlineKeyboardBuilder()
-    kb.button(text="⬅️ Отмена", callback_data="child:roles")
-    await call.message.edit_text("Отправь название новой роли (или 'Категория: Имя'):", reply_markup=kb.as_markup())
-    await call.answer()
-
-
-@router.message(AdminEditStates.waiting_for_role_name)
-async def save_role(message: Message, state: FSMContext, child, bot_admin):
-    text = message.text
-    cat = None
-    name = text
-    if ':' in text:
-        parts = text.split(':', 1)
-        cat = parts[0].strip()
-        name = parts[1].strip()
-
-    async with async_session() as session:
-        session.add(Role(bot_id=child.id, name=name, category=cat))
-        await session.commit()
-    await state.clear()
-    await message.answer("✅ Роль добавлена!")
-    await menu_roles(message, child, bot_admin)
-
-
-@router.callback_query(F.data.startswith("child:del_role:"))
-async def del_role(call: CallbackQuery, child, bot_admin):
-    r_id = int(call.data.split(":")[2])
-    async with async_session() as session:
-        await session.execute(delete(Role).where(Role.id == r_id))
-        await session.commit()
-    await call.answer("Роль удалена!")
-    await menu_roles(call, child, bot_admin)
-
-
-# --- ОСТАЛЬНОЕ (ПРИВЕТСТВИЕ, АНКЕТА, ЗАЯВКИ) ---
-@router.callback_query(F.data == "child:apps")
-async def show_apps(call: CallbackQuery, child, bot_admin):
-    if not bot_admin: return await call.answer("Нет прав", show_alert=True)
-    async with async_session() as session:
-        apps = (await session.execute(
-            select(Application).where(Application.bot_id == child.id, Application.status == "pending"))).scalars().all()
-
-    kb = InlineKeyboardBuilder()
-    if not apps:
-        kb.button(text="⬅️ Назад", callback_data="child:menu")
-        return await call.message.edit_text("📥 Новых заявок нет.", reply_markup=kb.as_markup())
-
-    for a in apps:
-        kb.button(text=f"Заявка #{a.id} | {a.role_name}", callback_data=f"child:view_app:{a.id}")
-    kb.button(text="⬅️ Назад", callback_data="child:menu")
+    kb.button(text="📝 Шаблон (текстом)", callback_data="admin:survey_template")
+    kb.button(text="❓ Вопросы (пошагово)", callback_data="admin:survey_questions")
+    kb.button(text="⬅️ Назад", callback_data="admin:menu")
     kb.adjust(1)
-    await call.message.edit_text("📥 **Новые заявки:**", reply_markup=kb.as_markup())
+    mode_name = "Шаблон" if child.survey_mode == "template" else "Вопросы"
+    await safe_edit(call, f"📝 Настройка анкеты\nТекущий режим: <b>{mode_name}</b>", kb.as_markup())
     await call.answer()
 
 
-@router.callback_query(F.data.startswith("child:view_app:"))
-async def view_app(call: CallbackQuery, child, bot_admin):
-    if not bot_admin: return await call.answer("Нет прав", show_alert=True)
-    app_id = int(call.data.split(":")[2])
+@router.callback_query(F.data == "admin:survey_template")
+async def survey_template_menu(call: CallbackQuery, state: FSMContext, bot_admin):
+    if not (bot_admin.is_main or perms(bot_admin)["can_edit_survey"]): return await call.answer("Нет прав",
+                                                                                                show_alert=True)
+    await state.set_state(AdminStates.waiting_survey_template)
+    await safe_edit(call, "Пришли текст шаблона (например: Имя:\nОпыт:\nО себе:).\nОн будет показываться игроку.")
+    await call.answer()
+
+
+@router.message(AdminStates.waiting_survey_template)
+async def save_survey_template(message: Message, state: FSMContext, child):
     async with async_session() as session:
-        a = (await session.execute(select(Application).where(Application.id == app_id))).scalar_one_or_none()
-        if not a: return await call.answer("Не найдено", show_alert=True)
-
-    text = f"📝 **Заявка #{a.id}**\n👤 @{a.player_username}\n🎭 Роль: {a.role_name}\n\n"
-    try:
-        ans = json.loads(a.survey_data)
-        for k, v in ans.items():
-            text += f"• {k}: {v}\n"
-    except:
-        text += str(a.survey_data)
-
-    await call.message.edit_text(text, reply_markup=application_kb(a.id, bot_admin))
-    await call.answer()
-
-
-@router.callback_query(F.data.startswith("child:accept:"))
-async def accept_app(call: CallbackQuery, child, bot_admin):
-    if not bot_admin: return await call.answer("Нет прав", show_alert=True)
-    app_id = int(call.data.split(":")[2])
-    async with async_session() as session:
-        a = (await session.execute(select(Application).where(Application.id == app_id))).scalar_one_or_none()
-        if not a or a.status != "pending": return await call.answer("Уже обработано", show_alert=True)
-        a.status = "accepted"
-        if a.role_id:
-            r = (await session.execute(select(Role).where(Role.id == a.role_id))).scalar_one_or_none()
-            if r: r.is_taken = True
-        await session.commit()
-
-    await call.message.edit_text(f"✅ Заявка #{app_id} принята. Роль занята.")
-    await call.answer()
-    if child.link_mode == "auto" and child.link_url:
-        try:
-            await call.bot.send_message(a.player_id, f"🎉 Принято!\nРоль: {a.role_name}\nСсылка: {child.link_url}")
-        except:
-            pass
-
-
-@router.callback_query(F.data.startswith("child:decline:"))
-async def decline_app(call: CallbackQuery, child, bot_admin):
-    if not bot_admin: return await call.answer("Нет прав", show_alert=True)
-    app_id = int(call.data.split(":")[2])
-    async with async_session() as session:
-        a = (await session.execute(select(Application).where(Application.id == app_id))).scalar_one_or_none()
-        if not a or a.status != "pending": return await call.answer("Уже обработано", show_alert=True)
-        a.status = "declined"
-        await session.commit()
-
-    await call.message.edit_text(f"❌ Заявка #{app_id} отклонена.")
-    await call.answer()
-    try:
-        await call.bot.send_message(a.player_id, "❌ Ваша заявка отклонена.")
-    except:
-        pass
-
-
-# (Приветствие и Анкета оставляем как было в предыдущем сообщении)
-@router.callback_query(F.data == "child:welcome")
-async def edit_welcome(call: CallbackQuery, state: FSMContext, child, bot_admin):
-    await state.set_state(AdminEditStates.waiting_for_welcome_text)
-    kb = InlineKeyboardBuilder()
-    kb.button(text="⬅️ Отмена", callback_data="child:menu")
-    await call.message.edit_text(f"Текущий текст:\n\n`{child.welcome_text}`\n\nОтправь новый текст:",
-                                 reply_markup=kb.as_markup())
-    await call.answer()
-
-
-@router.message(AdminEditStates.waiting_for_welcome_text)
-async def save_welcome(message: Message, state: FSMContext, child, bot_admin):
-    async with async_session() as session:
-        c = (await session.execute(select(ChildBot).where(ChildBot.id == child.id))).scalar_one()
-        c.welcome_text = message.text
+        bot = (await session.execute(select(ChildBot).where(ChildBot.id == child.id))).scalar_one()
+        bot.survey_mode = "template"
+        bot.survey_template = message.text
         await session.commit()
     await state.clear()
-    await message.answer("✅ Приветствие обновлено!")
-    await admin_menu(message, child, bot_admin)
+    await message.answer("✅ Шаблон сохранен и режим переключен на Шаблон.")
 
 
-@router.callback_query(F.data == "child:survey")
-async def menu_survey(call: CallbackQuery, child, bot_admin):
+@router.callback_query(F.data == "admin:survey_questions")
+async def survey_questions_menu(call: CallbackQuery, child, bot_admin):
+    if not (bot_admin.is_main or perms(bot_admin)["can_edit_survey"]): return await call.answer("Нет прав",
+                                                                                                show_alert=True)
+    async with async_session() as session:
+        bot = (await session.execute(select(ChildBot).where(ChildBot.id == child.id))).scalar_one()
+        bot.survey_mode = "questions"
+        await session.commit()
+        questions = (await session.execute(select(SurveyQuestion).where(SurveyQuestion.bot_id == child.id).order_by(
+            SurveyQuestion.order))).scalars().all()
     kb = InlineKeyboardBuilder()
-    mode_txt = "Шаблон" if child.survey_mode == "template" else "Вопросы"
-    kb.button(text=f"Режим: {mode_txt}", callback_data="child:toggle_survey_mode")
-    if child.survey_mode == "template":
-        kb.button(text="✏️ Изменить шаблон", callback_data="child:edit_template")
-    else:
-        async with async_session() as session:
-            qs = (await session.execute(select(SurveyQuestion).where(SurveyQuestion.bot_id == child.id).order_by(
-                SurveyQuestion.order))).scalars().all()
-        for i, q in enumerate(qs):
-            kb.button(text=f"❌ {i + 1}. {q.text[:20]}", callback_data=f"child:del_question:{q.id}")
-        kb.button(text="➕ Добавить вопрос", callback_data="child:add_question")
-    kb.button(text="⬅️ Назад", callback_data="child:menu")
+    for q in questions:
+        kb.button(text=f"❌ {q.text}", callback_data=f"admin:q_del:{q.id}")
+    kb.button(text="➕ Добавить вопрос", callback_data="admin:q_add")
+    kb.button(text="⬅️ Назад", callback_data="admin:survey")
     kb.adjust(1)
-    await call.message.edit_text("📝 **Настройка анкеты**", reply_markup=kb.as_markup())
+    await safe_edit(call, f"❓ Вопросы анкеты ({len(questions)} шт)\nНажми на вопрос, чтобы удалить:", kb.as_markup())
     await call.answer()
 
 
-@router.callback_query(F.data == "child:toggle_survey_mode")
-async def toggle_survey(call: CallbackQuery, child, bot_admin):
-    async with async_session() as session:
-        c = (await session.execute(select(ChildBot).where(ChildBot.id == child.id))).scalar_one()
-        c.survey_mode = "questions" if c.survey_mode == "template" else "template"
-        await session.commit()
-    await menu_survey(call, c, bot_admin)
-    await call.answer("Режим изменен!")
-
-
-@router.callback_query(F.data == "child:edit_template")
-async def edit_template(call: CallbackQuery, state: FSMContext):
-    await state.set_state(AdminEditStates.waiting_for_template_text)
-    kb = InlineKeyboardBuilder()
-    kb.button(text="⬅️ Отмена", callback_data="child:survey")
-    await call.message.edit_text("Отправь новый шаблон анкеты:", reply_markup=kb.as_markup())
+@router.callback_query(F.data == "admin:q_add")
+async def add_question_start(call: CallbackQuery, state: FSMContext):
+    await state.set_state(AdminStates.waiting_question_text)
+    await safe_edit(call, "Пришли текст вопроса (например: 'Твой опыт в ролевых?'):")
     await call.answer()
 
 
-@router.message(AdminEditStates.waiting_for_template_text)
-async def save_template(message: Message, state: FSMContext, child, bot_admin):
+@router.message(AdminStates.waiting_question_text)
+async def save_question(message: Message, state: FSMContext, child):
     async with async_session() as session:
-        c = (await session.execute(select(ChildBot).where(ChildBot.id == child.id))).scalar_one()
-        c.survey_template = message.text
-        await session.commit()
-    await state.clear()
-    await message.answer("✅ Шаблон обновлен!")
-    await menu_survey(message, child, bot_admin)
-
-
-@router.callback_query(F.data == "child:add_question")
-async def add_q_start(call: CallbackQuery, state: FSMContext):
-    await state.set_state(AdminEditStates.waiting_for_question_text)
-    kb = InlineKeyboardBuilder()
-    kb.button(text="⬅️ Отмена", callback_data="child:survey")
-    await call.message.edit_text("Отправь текст вопроса:", reply_markup=kb.as_markup())
-    await call.answer()
-
-
-@router.message(AdminEditStates.waiting_for_question_text)
-async def save_q(message: Message, state: FSMContext, child, bot_admin):
-    async with async_session() as session:
-        qs = (await session.execute(select(SurveyQuestion).where(SurveyQuestion.bot_id == child.id))).scalars().all()
-        session.add(SurveyQuestion(bot_id=child.id, text=message.text, order=len(qs) + 1))
+        q_count = len(
+            (await session.execute(select(SurveyQuestion).where(SurveyQuestion.bot_id == child.id))).scalars().all())
+        q = SurveyQuestion(bot_id=child.id, text=message.text, order=q_count, answer_type="text")
+        session.add(q)
         await session.commit()
     await state.clear()
     await message.answer("✅ Вопрос добавлен!")
-    await menu_survey(message, child, bot_admin)
 
 
-@router.callback_query(F.data.startswith("child:del_question:"))
-async def del_q(call: CallbackQuery, child, bot_admin):
-    q_id = int(call.data.split(":")[2])
+# --- ПРИВЕТСТВИЕ ---
+@router.callback_query(F.data == "admin:welcome")
+async def welcome_menu(call: CallbackQuery, bot_admin, state: FSMContext):
+    if not (bot_admin.is_main or perms(bot_admin)["can_edit_welcome"]): return await call.answer("Нет прав",
+                                                                                                 show_alert=True)
+    await state.set_state(AdminStates.waiting_welcome_text)
+    await safe_edit(call, "Пришли новый текст приветствия (что видит игрок при /start):")
+    await call.answer()
+
+
+@router.message(AdminStates.waiting_welcome_text)
+async def save_welcome(message: Message, state: FSMContext, child):
     async with async_session() as session:
-        await session.execute(delete(SurveyQuestion).where(SurveyQuestion.id == q_id))
+        bot = (await session.execute(select(ChildBot).where(ChildBot.id == child.id))).scalar_one()
+        bot.welcome_text = message.text
         await session.commit()
-    await call.answer("Вопрос удален!")
-    await menu_survey(call, child, bot_admin)
+    await state.clear()
+    await message.answer("✅ Приветствие обновлено!")
+
+
+# --- ССЫЛКА ---
+@router.callback_query(F.data == "admin:link_mode")
+async def link_menu(call: CallbackQuery, child, bot_admin):
+    if not (bot_admin.is_main or perms(bot_admin)["can_edit_link"]): return await call.answer("Нет прав",
+                                                                                              show_alert=True)
+    kb = InlineKeyboardBuilder()
+    kb.button(text="🔗 Изменить ссылку", callback_data="admin:link_url")
+    kb.button(text="⬅️ Назад", callback_data="admin:menu")
+    kb.adjust(1)
+    await safe_edit(call, f"🔗 Текущая ссылка:\n<code>{child.link_url or 'Не задана'}</code>", kb.as_markup())
+    await call.answer()
+
+
+@router.callback_query(F.data == "admin:link_url")
+async def link_url_start(call: CallbackQuery, state: FSMContext):
+    await state.set_state(AdminStates.waiting_link_url)
+    await safe_edit(call, "Пришли новую ссылку (или 'нет', чтобы удалить):")
+    await call.answer()
+
+
+@router.message(AdminStates.waiting_link_url)
+async def save_link_url(message: Message, state: FSMContext, child):
+    new_url = None if message.text.lower() == "нет" else message.text
+    async with async_session() as session:
+        bot = (await session.execute(select(ChildBot).where(ChildBot.id == child.id))).scalar_one()
+        bot.link_url = new_url
+        await session.commit()
+    await state.clear()
+    await message.answer(f"✅ Ссылка обновлена: {new_url or 'Удалена'}")
+
+
+# --- АДМИНЫ ---
+@router.callback_query(F.data == "admin:admins")
+async def admins_menu(call: CallbackQuery, child, bot_admin):
+    if not (bot_admin.is_main or perms(bot_admin)["can_manage_admins"]): return await call.answer("Нет прав",
+                                                                                                  show_alert=True)
+    async with async_session() as session:
+        admins = (await session.execute(select(BotAdmin).where(BotAdmin.bot_id == child.id))).scalars().all()
+    kb = InlineKeyboardBuilder()
+    text = "👥 <b>Админы бота:</b>\n\n"
+    for a in admins:
+        role = "👑 Главный" if a.is_main else "🛡 Админ"
+        text += f"{role} — ID <code>{a.user_id}</code>\n"
+        if not a.is_main:
+            kb.button(text=f"⚙️ Права ID {a.user_id}", callback_data=f"admin:admin_perms:{a.id}")
+    kb.button(text="➕ Добавить админа", callback_data="admin:admin_add")
+    kb.button(text="⬅️ Назад", callback_data="admin:menu")
+    kb.adjust(1)
+    await safe_edit(call, text, kb.as_markup())
+    await call.answer()
+
+
+@router.callback_query(F.data == "admin:admin_add")
+async def admin_add_start(call: CallbackQuery, state: FSMContext):
+    await state.set_state(AdminStates.waiting_admin_id)
+    await safe_edit(call, "Пришли Telegram ID нового админа (узнать можно у @userinfobot):")
+    await call.answer()
+
+
+@router.message(AdminStates.waiting_admin_id)
+async def save_admin_id(message: Message, state: FSMContext, child):
+    if not message.text.isdigit(): return await message.answer("Нужен числовой ID!")
+    async with async_session() as session:
+        existing = (await session.execute(select(BotAdmin).where(BotAdmin.bot_id == child.id, BotAdmin.user_id == int(
+            message.text)))).scalar_one_or_none()
+        if existing: return await message.answer("Этот админ уже есть.")
+        admin = BotAdmin(bot_id=child.id, user_id=int(message.text), is_main=False, can_edit_roles=False,
+                         can_edit_survey=False, can_edit_welcome=False)
+        session.add(admin)
+        await session.commit()
+    await state.clear()
+    await message.answer("✅ Админ добавлен!")
+
+
+@router.callback_query(F.data.startswith("admin:admin_perms:"))
+async def admin_perms_menu(call: CallbackQuery, child):
+    admin_id = int(call.data.split(":")[2])
+    async with async_session() as session:
+        admin = (await session.execute(select(BotAdmin).where(BotAdmin.id == admin_id))).scalar_one()
+    kb = InlineKeyboardBuilder()
+
+    def btn(name, key, val):
+        icon = "✅" if val else "❌"
+        kb.button(text=f"{icon} {name}", callback_data=f"admin:perm_toggle:{admin.id}:{key}")
+
+    btn("Принимать", "can_accept", admin.can_accept)
+    btn("Отклонять", "can_decline", admin.can_decline)
+    btn("Менять роли", "can_edit_roles", admin.can_edit_roles)
+    btn("Менять анкету", "can_edit_survey", admin.can_edit_survey)
+    btn("Менять приветствие", "can_edit_welcome", admin.can_edit_welcome)
+    kb.button(text="🗑 Удалить админа", callback_data=f"admin:admin_del:{admin.id}")
+    kb.button(text="⬅️ Назад", callback_data="admin:admins")
+    kb.adjust(2)
+    await safe_edit(call, f"⚙️ Права админа <code>{admin.user_id}</code>", kb.as_markup())
+    await call.answer()
+
+
+@router.callback_query(F.data.startswith("admin:perm_toggle:"))
+async def toggle_perm(call: CallbackQuery):
+    _, _, admin_id, key = call.data.split(":")
+    async with async_session() as session:
+        admin = (await session.execute(select(BotAdmin).where(BotAdmin.id == int(admin_id)))).scalar_one()
+        setattr(admin, key, not getattr(admin, key))
+        await session.commit()
+    await admin_perms_menu(call, None)
+
+
+@router.callback_query(F.data.startswith("admin:admin_del:"))
+async def del_admin(call: CallbackQuery):
+    admin_id = int(call.data.split(":")[2])
+    async with async_session() as session:
+        await session.execute(delete(BotAdmin).where(BotAdmin.id == admin_id))
+        await session.commit()
+    await admins_menu(call, None, None)
+
+
+# --- ЗАЯВКИ ---
+@router.callback_query(F.data == "admin:apps")
+async def list_apps(call: CallbackQuery, child, bot_admin):
+    async with async_session() as session:
+        apps = (await session.execute(
+            select(Application).where(Application.bot_id == child.id, Application.status == "pending"))).scalars().all()
+    if not apps:
+        return await safe_edit(call, "📥 Нет новых заявок.", child_admin_menu_kb(bot_admin.is_main, perms(bot_admin)))
+    app = apps[0]
+    await safe_edit(call,
+                    f"📥 <b>Заявка #{app.id}</b>\nРоль: {app.role_name}\n@ {app.player_username}\n\nОсталось заявок: {len(apps)}",
+                    application_kb(app.id, perms(bot_admin)))
+
+
+@router.callback_query(F.data.startswith("child:accept:"))
+async def accept_application(call: CallbackQuery, child, bot_admin):
+    if not (bot_admin.is_main or perms(bot_admin)["can_accept"]): return await call.answer("Нет прав", show_alert=True)
+    app_id = int(call.data.split(":")[2])
+    async with async_session() as session:
+        app = (await session.execute(select(Application).where(Application.id == app_id))).scalar_one_or_none()
+        if not app or app.status != "pending": return await call.answer("Уже обработано", show_alert=True)
+        app.status = "accepted"
+        await session.commit()
+    await safe_edit(call, f"✅ Заявка #{app_id} принята.")
+    await call.answer("Принято")
+    await call.bot.send_message(app.player_id, f"🎉 Твоя заявка принята!\nРоль: {app.role_name}")
+
+
+@router.callback_query(F.data.startswith("child:decline:"))
+async def decline_application(call: CallbackQuery, child, bot_admin):
+    if not (bot_admin.is_main or perms(bot_admin)["can_decline"]): return await call.answer("Нет прав", show_alert=True)
+    app_id = int(call.data.split(":")[2])
+    async with async_session() as session:
+        app = (await session.execute(select(Application).where(Application.id == app_id))).scalar_one_or_none()
+        if not app or app.status != "pending": return await call.answer("Уже обработано", show_alert=True)
+        app.status = "declined"
+        await session.commit()
+    await safe_edit(call, f"❌ Заявка #{app_id} отклонена.")
+    await call.answer("Отклонено")
+    await call.bot.send_message(app.player_id, f"Заявка #{app_id} отклонена.")
