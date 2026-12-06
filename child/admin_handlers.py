@@ -51,6 +51,7 @@ async def back_to_admin_menu(call: CallbackQuery, child, bot_admin):
     await call.answer()
 
 
+# --- РОЛИ (Кастомные регионы) ---
 @router.callback_query(F.data == "admin:roles")
 async def list_regions(call: CallbackQuery, child, bot_admin):
     if not bot_admin: return await call.answer("Нет прав", show_alert=True)
@@ -220,6 +221,7 @@ async def del_role(call: CallbackQuery, child, bot_admin):
     await safe_edit(call, f"🎭 Роли в регионе <b>{region}</b>:", admin_roles_in_region_kb(region, roles))
 
 
+# --- АНКЕТА ---
 @router.callback_query(F.data == "admin:survey")
 async def survey_menu(call: CallbackQuery, child, bot_admin):
     if not bot_admin: return await call.answer("Нет прав")
@@ -297,6 +299,7 @@ async def save_question(message: Message, state: FSMContext, child):
     await message.answer("✅ Вопрос добавлен!")
 
 
+# --- ПРИВЕТСТВИЕ ---
 @router.callback_query(F.data == "admin:welcome")
 async def welcome_menu(call: CallbackQuery, bot_admin, state: FSMContext):
     if not bot_admin: return await call.answer("Нет прав")
@@ -317,17 +320,34 @@ async def save_welcome(message: Message, state: FSMContext, child):
     await message.answer("✅ Приветствие обновлено!")
 
 
+# --- ССЫЛКА ---
 @router.callback_query(F.data == "admin:link_mode")
 async def link_menu(call: CallbackQuery, child, bot_admin):
     if not bot_admin: return await call.answer("Нет прав")
     if not (bot_admin.is_main or perms(bot_admin).get("can_edit_link")): return await call.answer("Нет прав",
                                                                                                   show_alert=True)
+
+    mode_text = "Автоматически (после принятия)" if child.link_mode == "auto" else "Вручную (админ отправляет сам)"
     kb = InlineKeyboardBuilder()
+    kb.button(text=f"⚙️ Режим: {mode_text}", callback_data="admin:link_toggle_mode")
     kb.button(text="🔗 Изменить ссылку", callback_data="admin:link_url")
     kb.button(text="⬅️ Назад", callback_data="admin:menu")
     kb.adjust(1)
-    await safe_edit(call, f"🔗 Текущая ссылка:\n<code>{child.link_url or 'Не задана'}</code>", kb.as_markup())
+    await safe_edit(call,
+                    f"🔗 <b>Настройка ссылки</b>\n\nТекущая ссылка:\n<code>{child.link_url or 'Не задана'}</code>\n\nРежим: {mode_text}",
+                    kb.as_markup())
     await call.answer()
+
+
+@router.callback_query(F.data == "admin:link_toggle_mode")
+async def link_toggle_mode(call: CallbackQuery, child, bot_admin):
+    if not bot_admin: return await call.answer("Нет прав")
+    async with async_session() as session:
+        bot = (await session.execute(select(ChildBot).where(ChildBot.id == child.id))).scalar_one()
+        bot.link_mode = "manual" if bot.link_mode == "auto" else "auto"
+        await session.commit()
+        child = bot  # Обновляем локально для отображения
+    await link_menu(call, child, bot_admin)
 
 
 @router.callback_query(F.data == "admin:link_url")
@@ -348,6 +368,7 @@ async def save_link_url(message: Message, state: FSMContext, child):
     await message.answer(f"✅ Ссылка обновлена: {new_url or 'Удалена'}")
 
 
+# --- АДМИНЫ ---
 @router.callback_query(F.data == "admin:admins")
 async def admins_menu(call: CallbackQuery, child, bot_admin):
     if not bot_admin: return await call.answer("Нет прав")
@@ -433,6 +454,7 @@ async def del_admin(call: CallbackQuery):
     await admins_menu(call, None, None)
 
 
+# --- ЗАЯВКИ ---
 @router.callback_query(F.data == "admin:apps")
 async def list_apps(call: CallbackQuery, child, bot_admin):
     if not bot_admin: return await call.answer("Нет прав")
@@ -453,15 +475,27 @@ async def accept_application(call: CallbackQuery, child, bot_admin):
     if not bot_admin: return await call.answer("Нет прав")
     if not (bot_admin.is_main or perms(bot_admin).get("can_accept")): return await call.answer("Нет прав",
                                                                                                show_alert=True)
+
     app_id = int(call.data.split(":")[2])
     async with async_session() as session:
         app = (await session.execute(select(Application).where(Application.id == app_id))).scalar_one_or_none()
         if not app or app.status != "pending": return await call.answer("Уже обработано", show_alert=True)
         app.status = "accepted"
         await session.commit()
+
+        # ИСПРАВЛЕНИЕ: Выдача ссылки в зависимости от режима
+        player_msg = f"🎉 Твоя заявка принята!\nРоль: {app.role_name}\n"
+
+        if child.link_mode == "auto" and child.link_url:
+            player_msg += f"\n🔗 <b>Ссылка для входа:</b>\n{child.link_url}"
+            kb = InlineKeyboardBuilder().button(text="🚀 Перейти", url=child.link_url).as_markup()
+            await call.bot.send_message(app.player_id, player_msg, reply_markup=kb)
+        else:
+            player_msg += "\nОжидайте, администратор свяжется с вами и отправит ссылку."
+            await call.bot.send_message(app.player_id, player_msg)
+
     await safe_edit(call, f"✅ Заявка #{app_id} принята.")
     await call.answer("Принято")
-    await call.bot.send_message(app.player_id, f"🎉 Твоя заявка принята!\nРоль: {app.role_name}")
 
 
 @router.callback_query(F.data.startswith("child:decline:"))
@@ -480,6 +514,7 @@ async def decline_application(call: CallbackQuery, child, bot_admin):
     await call.bot.send_message(app.player_id, f"Заявка #{app_id} отклонена.")
 
 
+# --- ОТКЛЮЧЕНИЕ РЕКЛАМЫ ---
 @router.callback_query(F.data == "admin:remove_ads")
 async def remove_ads(call: CallbackQuery, child, bot_admin):
     if not bot_admin: return await call.answer("Нет прав")
