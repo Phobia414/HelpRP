@@ -1,307 +1,199 @@
-from aiogram import Router, F, Bot
-from aiogram.types import Message, CallbackQuery, LabeledPrice, PreCheckoutQuery
+import json
+from aiogram import Router, F
+from aiogram.types import Message, CallbackQuery
 from aiogram.fsm.context import FSMContext
 from aiogram.filters import CommandStart
-from aiogram.utils.keyboard import InlineKeyboardBuilder
-from sqlalchemy import select, delete
-import asyncio
-
+from aiogram.exceptions import TelegramBadRequest
+from sqlalchemy import select
 from database import async_session
-from models import ChildBot, BotAdmin, MotherConfig
-from keyboards import mother_menu_kb
-from bot_manager import bot_manager
-from config import WEBHOOK_BASE_URL
-from child.states import MotherStates
+from models import Role, SurveyQuestion, Application, BotAdmin, MotherConfig
+from keyboards import role_select_kb, application_kb
+from child.states import SurveyStates
 
 router = Router()
 
 
-async def get_config():
+async def ad_block(child) -> str:
+    if child.ad_disabled: return ""
     async with async_session() as session:
         cfg = (await session.execute(select(MotherConfig).where(MotherConfig.id == 1))).scalar_one_or_none()
-        if not cfg:
-            cfg = MotherConfig(id=1)
-            session.add(cfg)
-            await session.commit()
-            await session.refresh(cfg)
-        return cfg
+        if cfg:
+            return f"\n\n──────────────\n{cfg.ad_text}"
+    return ""
+
+
+async def safe_edit(call: CallbackQuery, text: str, kb=None):
+    try:
+        await call.message.edit_text(text, reply_markup=kb, parse_mode="HTML")
+    except TelegramBadRequest as e:
+        if "message is not modified" not in str(e):
+            raise e
 
 
 @router.message(CommandStart())
-async def mother_start(message: Message, is_mother_admin: bool, state: FSMContext, command: CommandStart):
+async def child_start(message: Message, child, state: FSMContext):
     await state.clear()
-    if command.args and command.args.startswith("pay_ad_"):
-        child_id = int(command.args.replace("pay_ad_", ""))
-        await send_ad_invoice(message.bot, message.chat.id, child_id)
-        return
-
-    text = "👑 <b>Материнский бот платформы</b>\n\nПодключи дочернего бота, настрой рекламу и цену отключения." if is_mother_admin else "🤖 <b>Привет!</b>\n\nЯ бот-платформа для создания ролевых ботов. Если ты владелец бота и хочешь отключить рекламу, перейди по ссылке из своего бота."
-    await message.answer(text, reply_markup=mother_menu_kb(is_mother_admin))
-
-
-@router.callback_query(F.data == "mother:info")
-async def mother_info(call: CallbackQuery):
-    await call.message.edit_text(
-        "Этот бот управляет дочерними ботами. Чтобы отключить рекламу, нажмите кнопку в вашем боте.")
-    await call.answer()
-
-
-@router.callback_query(F.data == "mother:back")
-async def mother_back(call: CallbackQuery, is_mother_admin: bool, state: FSMContext):
-    await state.clear()
-    text = "👑 <b>Материнский бот платформы</b>\n\nПодключи дочернего бота, настрой рекламу и цену отключения." if is_mother_admin else "🤖 <b>Привет!</b>"
-    await call.message.edit_text(text, reply_markup=mother_menu_kb(is_mother_admin))
-    await call.answer()
-
-
-# --- ПОДКЛЮЧЕНИЕ И УПРАВЛЕНИЕ БОТАМИ ---
-@router.callback_query(F.data == "mother:add_bot")
-async def add_bot_start(call: CallbackQuery, state: FSMContext, is_mother_admin: bool):
-    if not is_mother_admin: return await call.answer("Нет прав", show_alert=True)
-    await call.message.edit_text("Пришли токен бота из @BotFather.\nФормат: `123456:AAH...`")
-    await state.set_state(MotherStates.waiting_token)
-    await call.answer()
-
-
-@router.message(MotherStates.waiting_token)
-async def add_bot_token(message: Message, state: FSMContext, is_mother_admin: bool):
-    if not is_mother_admin: return
-    token = message.text.strip()
-    from aiogram import Bot
-    from aiogram.client.default import DefaultBotProperties
-    try:
-        test_bot = Bot(token=token, default=DefaultBotProperties(parse_mode="HTML"))
-        me = await test_bot.get_me()
-        await test_bot.session.close()
-    except Exception as e:
-        return await message.answer(f"❌ Токен не подошёл: {e}")
+    text = (child.welcome_text or "Добро пожаловать!") + await ad_block(child)
+    await message.answer(text)
 
     async with async_session() as session:
-        existing = (await session.execute(select(ChildBot).where(ChildBot.bot_id == me.id))).scalar_one_or_none()
-        if existing:
-            return await message.answer("Этот бот уже подключён.")
+        roles = (
+            await session.execute(select(Role).where(Role.bot_id == child.id, Role.is_hidden == False))).scalars().all()
+    if not roles: return await message.answer("Пока нет доступных ролей.")
+    await message.answer("Выбери роль:", reply_markup=role_select_kb(roles))
 
-        child = ChildBot(token=token, bot_id=me.id, username=me.username, title=me.full_name, is_active=True)
-        session.add(child)
-        await session.commit()
-        await session.refresh(child)
 
-        session.add(BotAdmin(bot_id=child.id, user_id=message.from_user.id, is_main=True))
-        await session.commit()
-
-        # Мгновенный запуск!
-        await bot_manager.add_bot(token, me.id)
-        if WEBHOOK_BASE_URL:
-            await bot_manager.bots[me.id].set_webhook(f"{WEBHOOK_BASE_URL}/webhook/{me.id}", drop_pending_updates=True)
-
-        await message.answer(
-            f"✅ Бот @{me.username} подключён и **сразу начал работать**!\nЗайди в него и напиши `/admin`.")
+@router.callback_query(F.data == "child:back_to_menu")
+async def back_to_menu(call: CallbackQuery, state: FSMContext, child):
     await state.clear()
-
-
-@router.callback_query(F.data == "mother:my_bots")
-async def my_bots(call: CallbackQuery, is_mother_admin: bool):
-    if not is_mother_admin: return await call.answer("Нет прав", show_alert=True)
     async with async_session() as session:
-        children = (await session.execute(select(ChildBot))).scalars().all()
-    if not children:
-        return await call.message.edit_text("Нет ботов.", reply_markup=mother_menu_kb(is_mother_admin))
-
-    kb = InlineKeyboardBuilder()
-    text = "📋 <b>Ваши боты:</b>\n\n"
-    for c in children:
-        status = "✅" if c.is_active else "❌"
-        ad = "Без рекламы" if c.ad_disabled else "С рекламой"
-        text += f"{status} @{c.username} ({ad})\n"
-        kb.button(text=f"⚙️ {c.username}", callback_data=f"mother:manage:{c.id}")
-    kb.button(text="⬅️ Назад", callback_data="mother:back")
-    kb.adjust(1)
-    await call.message.edit_text(text, reply_markup=kb.as_markup())
+        roles = (
+            await session.execute(select(Role).where(Role.bot_id == child.id, Role.is_hidden == False))).scalars().all()
+    await safe_edit(call, "Выбери роль:", role_select_kb(roles))
     await call.answer()
 
 
-@router.callback_query(F.data.startswith("mother:manage:"))
-async def manage_bot(call: CallbackQuery, is_mother_admin: bool):
-    if not is_mother_admin: return await call.answer("Нет прав", show_alert=True)
-    bot_db_id = int(call.data.split(":")[2])
+@router.callback_query(F.data.startswith("child:select_role:"))
+async def select_role(call: CallbackQuery, state: FSMContext, child):
+    role_id = int(call.data.split(":")[2])
     async with async_session() as session:
-        child = (await session.execute(select(ChildBot).where(ChildBot.id == bot_db_id))).scalar_one()
+        role = (
+            await session.execute(select(Role).where(Role.id == role_id, Role.bot_id == child.id))).scalar_one_or_none()
+    if not role or role.is_taken:
+        return await call.answer("Недоступно", show_alert=True)
 
-    kb = InlineKeyboardBuilder()
-    if child.is_active:
-        kb.button(text="🛑 Отключить", callback_data=f"mother:off:{child.id}")
+    await state.update_data(role_id=role.id, role_name=role.name)
+
+    if child.survey_mode == "template":
+        await state.set_state(SurveyStates.waiting_for_template_survey)
+        template = child.survey_template or "Имя:\nОпыт:\nО себе:"
+        await safe_edit(call, f"Заполни анкету по шаблону и отправь одним сообщением:\n\n{template}")
     else:
-        kb.button(text="▶️ Включить", callback_data=f"mother:on:{child.id}")
-    kb.button(text="🗑 Удалить", callback_data=f"mother:del:{child.id}")
-    kb.button(text="⬅️ Назад", callback_data="mother:my_bots")
-    kb.adjust(1)
-
-    ad_status = "Отключена 💳" if child.ad_disabled else "Включена 📢"
-    await call.message.edit_text(
-        f"Бот: @{child.username}\nСтатус: {'Активен' if child.is_active else 'Отключен'}\nРеклама: {ad_status}",
-        reply_markup=kb.as_markup())
-    await call.answer()
-
-
-@router.callback_query(F.data.startswith("mother:off:"))
-async def bot_off(call: CallbackQuery, is_mother_admin: bool):
-    if not is_mother_admin: return
-    bot_db_id = int(call.data.split(":")[2])
-    async with async_session() as session:
-        child = (await session.execute(select(ChildBot).where(ChildBot.id == bot_db_id))).scalar_one()
-        child.is_active = False
-        await session.commit()
-        await bot_manager.remove_bot(child.bot_id)
-    await call.answer("Бот отключен", show_alert=True)
-    await manage_bot(call, is_mother_admin)
-
-
-@router.callback_query(F.data.startswith("mother:on:"))
-async def bot_on(call: CallbackQuery, is_mother_admin: bool):
-    if not is_mother_admin: return
-    bot_db_id = int(call.data.split(":")[2])
-    async with async_session() as session:
-        child = (await session.execute(select(ChildBot).where(ChildBot.id == bot_db_id))).scalar_one()
-        child.is_active = True
-        await session.commit()
-        await bot_manager.add_bot(child.token, child.bot_id)
-        if WEBHOOK_BASE_URL:
-            await bot_manager.bots[child.bot_id].set_webhook(f"{WEBHOOK_BASE_URL}/webhook/{child.bot_id}",
-                                                             drop_pending_updates=True)
-    await call.answer("Бот включен", show_alert=True)
-    await manage_bot(call, is_mother_admin)
-
-
-@router.callback_query(F.data.startswith("mother:del:"))
-async def bot_del(call: CallbackQuery, is_mother_admin: bool):
-    if not is_mother_admin: return
-    bot_db_id = int(call.data.split(":")[2])
-    async with async_session() as session:
-        child = (await session.execute(select(ChildBot).where(ChildBot.id == bot_db_id))).scalar_one()
-        await bot_manager.remove_bot(child.bot_id)
-        await session.execute(delete(BotAdmin).where(BotAdmin.bot_id == bot_db_id))
-        await session.execute(delete(ChildBot).where(ChildBot.id == bot_db_id))
-        await session.commit()
-    await call.answer("Удален", show_alert=True)
-    await my_bots(call, is_mother_admin)
-
-
-# --- ОПЛАТА STARS ---
-async def send_ad_invoice(bot: Bot, chat_id: int, child_id: int):
-    cfg = await get_config()
-    async with async_session() as session:
-        child = (await session.execute(select(ChildBot).where(ChildBot.id == child_id))).scalar_one_or_none()
-
-    if not child: return await bot.send_message(chat_id, "Бот не найден.")
-    if child.ad_disabled: return await bot.send_message(chat_id, "✅ Реклама уже отключена в этом боте.")
-
-    await bot.send_invoice(
-        chat_id=chat_id,
-        title=f"Отключение рекламы @{child.username}",
-        description="Реклама платформы больше не будет показываться в вашем боте.",
-        payload=f"disable_ad:{child_id}",
-        provider_token="",
-        currency="XTR",
-        prices=[LabeledPrice(label="Отключение", amount=cfg.ad_price_stars)],
-    )
-
-
-@router.pre_checkout_query()
-async def pre_checkout(query: PreCheckoutQuery):
-    await query.answer(ok=True)
-
-
-@router.message(F.successful_payment)
-async def on_successful_payment(message: Message):
-    payload = message.successful_payment.invoice_payload
-    if payload.startswith("disable_ad:"):
-        child_id = int(payload.split(":")[1])
         async with async_session() as session:
-            child = (await session.execute(select(ChildBot).where(ChildBot.id == child_id))).scalar_one()
-            child.ad_disabled = True
-            await session.commit()
-        await message.answer("✅ Оплата прошла успешно! Реклама отключена в вашем боте.")
+            questions = (await session.execute(select(SurveyQuestion).where(SurveyQuestion.bot_id == child.id).order_by(
+                SurveyQuestion.order))).scalars().all()
+        if not questions:
+            return await safe_edit(call, "Анкета пока не настроена админом.")
+        await state.update_data(questions=[q.id for q in questions], q_index=0, answers={})
+        await state.set_state(SurveyStates.waiting_for_question_answer)
+        await _ask_question(call, questions[0], 0, len(questions))
+    await call.answer()
 
 
-# --- НАСТРОЙКИ РЕКЛАМЫ ---
-@router.callback_query(F.data == "mother:ads")
-async def ads_menu(call: CallbackQuery, is_mother_admin: bool):
-    if not is_mother_admin: return await call.answer("Нет прав", show_alert=True)
-    cfg = await get_config()
+async def _ask_question(call: CallbackQuery, question: SurveyQuestion, index: int, total: int):
+    if question.answer_type == "buttons" and question.buttons_json:
+        from aiogram.utils.keyboard import InlineKeyboardBuilder
+        buttons = json.loads(question.buttons_json)
+        kb = InlineKeyboardBuilder()
+        for b in buttons:
+            kb.button(text=b, callback_data=f"child:answer:{b}")
+        kb.button(text="⬅️ Назад", callback_data="child:back_to_menu")
+        kb.adjust(2)
+        await safe_edit(call, f"Вопрос {index + 1}/{total}: {question.text}", kb.as_markup())
+    else:
+        await safe_edit(call, f"Вопрос {index + 1}/{total}: {question.text}\n\n(Отправь ответ текстом)")
+
+
+@router.message(SurveyStates.waiting_for_template_survey)
+async def template_survey_answer(message: Message, state: FSMContext):
+    await state.update_data(template_text=message.text)
+    await state.set_state(SurveyStates.waiting_for_confirm)
+    await message.answer(f"Твоя анкета:\n\n{message.text}\n\nВсё верно?", reply_markup=_confirm_kb())
+
+
+@router.message(SurveyStates.waiting_for_question_answer)
+async def question_text_answer(message: Message, state: FSMContext, child):
+    data = await state.get_data()
+    q_index = data["q_index"]
+    async with async_session() as session:
+        questions = (await session.execute(select(SurveyQuestion).where(SurveyQuestion.bot_id == child.id).order_by(
+            SurveyQuestion.order))).scalars().all()
+
+    answers = data.get("answers", {})
+    answers[str(questions[q_index].id)] = message.text
+    await state.update_data(answers=answers)
+
+    next_index = q_index + 1
+    if next_index >= len(questions):
+        await state.set_state(SurveyStates.waiting_for_confirm)
+        await _show_survey_summary(message, data, questions)
+    else:
+        await state.update_data(q_index=next_index)
+        await message.answer(f"Вопрос {next_index + 1}/{len(questions)}: {questions[next_index].text}")
+
+
+@router.callback_query(F.data.startswith("child:answer:"), SurveyStates.waiting_for_question_answer)
+async def question_button_answer(call: CallbackQuery, state: FSMContext, child):
+    answer = call.data.split(":", 2)[2]
+    data = await state.get_data()
+    async with async_session() as session:
+        questions = (await session.execute(select(SurveyQuestion).where(SurveyQuestion.bot_id == child.id).order_by(
+            SurveyQuestion.order))).scalars().all()
+    q_index = data["q_index"]
+    question = questions[q_index]
+
+    answers = data.get("answers", {})
+    answers[str(question.id)] = answer
+    await state.update_data(answers=answers)
+
+    next_index = q_index + 1
+    if next_index >= len(questions):
+        await state.set_state(SurveyStates.waiting_for_confirm)
+        await _show_survey_summary(call.message, data, questions)
+    else:
+        await state.update_data(q_index=next_index)
+        await _ask_question(call, questions[next_index], next_index, len(questions))
+    await call.answer()
+
+
+def _confirm_kb():
+    from aiogram.utils.keyboard import InlineKeyboardBuilder
     kb = InlineKeyboardBuilder()
-    kb.button(text="✏️ Текст", callback_data="mother:ads_text")
-    kb.button(text="💰 Цена в Stars", callback_data="mother:ads_price")
-    kb.button(text="⬅️ Назад", callback_data="mother:back")
-    kb.adjust(1)
-    await call.message.edit_text(f"📢 Текущая реклама:\n{cfg.ad_text}\n\nЦена отключения: {cfg.ad_price_stars} ⭐",
-                                 reply_markup=kb.as_markup())
-    await call.answer()
+    kb.button(text="✅ Отправить", callback_data="child:submit_app")
+    kb.button(text="⬅️ Изменить", callback_data="child:back_to_menu")
+    kb.adjust(2)
+    return kb.as_markup()
 
 
-@router.callback_query(F.data == "mother:ads_text")
-async def ads_text(call: CallbackQuery, state: FSMContext, is_mother_admin: bool):
-    if not is_mother_admin: return
-    await state.set_state(MotherStates.waiting_ad_text)
-    await call.message.edit_text("Пришли текст рекламы:")
-    await call.answer()
+async def _show_survey_summary(message: Message, data, questions):
+    lines = [f"Роль: {data['role_name']}"]
+    answers = data.get("answers", {})
+    for q in questions:
+        lines.append(f"{q.text}: {answers.get(str(q.id), '—')}")
+    await message.answer("Проверь заявку:\n\n" + "\n".join(lines), reply_markup=_confirm_kb())
 
 
-@router.message(MotherStates.waiting_ad_text)
-async def save_ad_text(message: Message, state: FSMContext, is_mother_admin: bool):
-    if not is_mother_admin: return
+@router.callback_query(F.data == "child:submit_app", SurveyStates.waiting_for_confirm)
+async def submit_application(call: CallbackQuery, state: FSMContext, child):
+    data = await state.get_data()
     async with async_session() as session:
-        cfg = (await session.execute(select(MotherConfig).where(MotherConfig.id == 1))).scalar_one()
-        cfg.ad_text = message.text
+        app = Application(
+            bot_id=child.id, player_id=call.from_user.id, player_username=call.from_user.username,
+            role_id=data.get("role_id"), role_name=data.get("role_name"),
+            survey_data=json.dumps(
+                {"template": data.get("template_text")} if child.survey_mode == "template"
+                else data.get("answers", {}), ensure_ascii=False
+            )
+        )
+        session.add(app)
         await session.commit()
+        await session.refresh(app)
+
+        admins = (await session.execute(select(BotAdmin).where(BotAdmin.bot_id == child.id))).scalars().all()
+        for admin in admins:
+            try:
+                text = f"🔔 <b>Новая заявка #{app.id}</b>\n\n👤 Игрок: @{call.from_user.username or call.from_user.id}\n🎭 Роль: {app.role_name}\n\n📝 Ответы:\n"
+                if child.survey_mode == "template":
+                    text += f"{data.get('template_text')}"
+                else:
+                    for q_id, ans in data.get("answers", {}).items():
+                        text += f"• {ans}\n"
+
+                await call.bot.send_message(admin.user_id, text, reply_markup=application_kb(app.id, {
+                    "can_accept": admin.can_accept, "can_decline": admin.can_decline}))
+            except Exception:
+                pass
+
     await state.clear()
-    await message.answer("✅ Текст обновлен!")
-
-
-@router.callback_query(F.data == "mother:ads_price")
-async def ads_price(call: CallbackQuery, state: FSMContext, is_mother_admin: bool):
-    if not is_mother_admin: return
-    await state.set_state(MotherStates.waiting_ad_price)
-    await call.message.edit_text("Введи цену в Stars (число):")
-    await call.answer()
-
-
-@router.message(MotherStates.waiting_ad_price)
-async def save_ad_price(message: Message, state: FSMContext, is_mother_admin: bool):
-    if not is_mother_admin or not message.text.isdigit(): return
-    async with async_session() as session:
-        cfg = (await session.execute(select(MotherConfig).where(MotherConfig.id == 1))).scalar_one()
-        cfg.ad_price_stars = int(message.text)
-        await session.commit()
-    await state.clear()
-    await message.answer(f"✅ Цена обновлена: {message.text} ⭐")
-
-
-# --- РАССЫЛКА ---
-@router.callback_query(F.data == "mother:broadcast")
-async def broadcast_start(call: CallbackQuery, state: FSMContext, is_mother_admin: bool):
-    if not is_mother_admin: return
-    await state.set_state(MotherStates.waiting_broadcast)
-    await call.message.edit_text("Пришли текст для рассылки всем админам дочерних ботов:")
-    await call.answer()
-
-
-@router.message(MotherStates.waiting_broadcast)
-async def do_broadcast(message: Message, state: FSMContext, is_mother_admin: bool):
-    if not is_mother_admin: return
-    await state.clear()
-
-    async with async_session() as session:
-        admins = (await session.execute(select(BotAdmin))).scalars().all()
-        user_ids = set(a.user_id for a in admins)
-
-    success, fail = 0, 0
-    for uid in user_ids:
-        try:
-            await message.bot.send_message(uid, f"📢 <b>Объявление от платформы:</b>\n\n{message.text}")
-            success += 1
-            await asyncio.sleep(0.05)  # Защита от блокировки
-        except Exception:
-            fail += 1
-
-    await message.answer(f"✅ Рассылка завершена.\nУспешно: {success}\nОшибок: {fail}")
-    await mother_start(message, is_mother_admin, None, None)
+    await safe_edit(call, "✅ Заявка отправлена админам! Ожидай ответа.")
+    await call.answer("Отправлено")

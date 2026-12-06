@@ -6,9 +6,10 @@ from aiogram.exceptions import TelegramBadRequest
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 from sqlalchemy import select, delete
 from database import async_session
-from models import Application, Role, SurveyQuestion, BotAdmin, ChildBot
+from models import Application, Role, SurveyQuestion, BotAdmin, ChildBot, ChildRegion
 from keyboards import child_admin_menu_kb, admin_regions_kb, admin_roles_in_region_kb, application_kb
 from child.states import AdminStates
+from config import MOTHER_BOT_USERNAME
 
 router = Router()
 
@@ -35,66 +36,89 @@ async def safe_edit(call: CallbackQuery, text: str, kb=None):
             raise e
 
 
-# --- ГЛАВНОЕ МЕНЮ ---
 @router.message(Command("admin"))
 async def admin_menu(message: Message, child, bot_admin):
     if not bot_admin: return await message.answer("⛔ Нет прав.")
     await message.answer(f"⚙️ Админ-панель @{child.username}",
-                         reply_markup=child_admin_menu_kb(bot_admin.is_main, perms(bot_admin)))
+                         reply_markup=child_admin_menu_kb(bot_admin.is_main, perms(bot_admin), child.ad_disabled))
 
 
 @router.callback_query(F.data == "admin:menu")
 async def back_to_admin_menu(call: CallbackQuery, child, bot_admin):
     await safe_edit(call, f"⚙️ Админ-панель @{child.username}",
-                    child_admin_menu_kb(bot_admin.is_main, perms(bot_admin)))
+                    child_admin_menu_kb(bot_admin.is_main, perms(bot_admin), child.ad_disabled))
     await call.answer()
 
 
-# --- РОЛИ ---
+# --- РОЛИ (Кастомные регионы) ---
 @router.callback_query(F.data == "admin:roles")
 async def list_regions(call: CallbackQuery, child, bot_admin):
     if not (bot_admin.is_main or perms(bot_admin).get("can_edit_roles")): return await call.answer("Нет прав",
                                                                                                    show_alert=True)
     async with async_session() as session:
-        roles = (await session.execute(select(Role).where(Role.bot_id == child.id))).scalars().all()
-    regions = sorted(list(set(r.region for r in roles)))
-    if not regions: regions = ["Мондштадт", "Лиюэ", "Инадзума", "Сумеру", "Фонтейн", "НПС"]
+        regions = (await session.execute(select(ChildRegion).where(ChildRegion.bot_id == child.id))).scalars().all()
     await safe_edit(call, "📍 Выбери регион для управления ролями:", admin_regions_kb(regions))
     await call.answer()
 
 
-@router.callback_query(F.data.startswith("admin:region:"))
-async def list_roles_in_region(call: CallbackQuery, child):
-    region = call.data.split(":", 2)[2]
-    async with async_session() as session:
-        roles = (
-            await session.execute(select(Role).where(Role.bot_id == child.id, Role.region == region))).scalars().all()
-    text = f"🎭 Роли в регионе <b>{region}</b>\n🟢 - свободна, 🔴 - занята\nНажми на роль для редактирования:"
-    await safe_edit(call, text, admin_roles_in_region_kb(region, roles))
+@router.callback_query(F.data == "admin:region_add")
+async def add_region_start(call: CallbackQuery, state: FSMContext, bot_admin):
+    if not (bot_admin.is_main or perms(bot_admin).get("can_edit_roles")): return await call.answer("Нет прав",
+                                                                                                   show_alert=True)
+    await state.set_state(AdminStates.waiting_region_name)
+    await safe_edit(call, "Пришли название нового региона (например: Мондштадт):")
     await call.answer()
 
 
-@router.callback_query(F.data.startswith("admin:role_add:"))
-async def add_role_start(call: CallbackQuery, state: FSMContext, bot_admin):
+@router.message(AdminStates.waiting_region_name)
+async def save_region_name(message: Message, state: FSMContext, child):
+    async with async_session() as session:
+        region = ChildRegion(bot_id=child.id, name=message.text)
+        session.add(region)
+        await session.commit()
+    await state.clear()
+    await message.answer(f"✅ Регион <b>{message.text}</b> создан!")
+    async with async_session() as session:
+        regions = (await session.execute(select(ChildRegion).where(ChildRegion.bot_id == child.id))).scalars().all()
+    await message.answer("📍 Выбери регион:", reply_markup=admin_regions_kb(regions))
+
+
+@router.callback_query(F.data.startswith("admin:region:"))
+async def list_roles_in_region(call: CallbackQuery, child):
+    region_name = call.data.split(":", 2)[2]
+    async with async_session() as session:
+        roles = (await session.execute(
+            select(Role).where(Role.bot_id == child.id, Role.region == region_name))).scalars().all()
+    text = f"🎭 Роли в регионе <b>{region_name}</b>\n🟢 - свободна, 🔴 - занята\nНажми на роль для редактирования:"
+    await safe_edit(call, text, admin_roles_in_region_kb(region_name, roles))
+    await call.answer()
+
+
+@router.callback_query(F.data.startswith("admin:role_bulk:"))
+async def bulk_add_roles_start(call: CallbackQuery, state: FSMContext, bot_admin):
     if not (bot_admin.is_main or perms(bot_admin).get("can_edit_roles")): return await call.answer("Нет прав",
                                                                                                    show_alert=True)
     region = call.data.split(":", 2)[2]
-    await state.update_data(new_role_region=region)
-    await state.set_state(AdminStates.waiting_role_name)
-    await safe_edit(call, f"Пришли название новой роли для региона <b>{region}</b>:")
+    await state.update_data(bulk_region=region)
+    await state.set_state(AdminStates.waiting_bulk_roles)
+    await safe_edit(call, f"Пришли список ролей для региона <b>{region}</b> через запятую или с новой строки:")
     await call.answer()
 
 
-@router.message(AdminStates.waiting_role_name)
-async def save_role_name(message: Message, state: FSMContext, child):
+@router.message(AdminStates.waiting_bulk_roles)
+async def bulk_add_roles_save(message: Message, state: FSMContext, child):
     data = await state.get_data()
-    region = data["new_role_region"]
+    region = data["bulk_region"]
+    names = [n.strip() for n in message.text.replace("\n", ",").split(",") if n.strip()]
+
     async with async_session() as session:
-        role = Role(bot_id=child.id, name=message.text, region=region)
-        session.add(role)
+        for name in names:
+            session.add(Role(bot_id=child.id, name=name, region=region))
         await session.commit()
+
     await state.clear()
-    await message.answer(f"✅ Роль <b>{message.text}</b> добавлена!")
+    await message.answer(f"✅ Добавлено {len(names)} ролей в регион {region}!")
+
     async with async_session() as session:
         roles = (
             await session.execute(select(Role).where(Role.bot_id == child.id, Role.region == region))).scalars().all()
@@ -376,7 +400,8 @@ async def list_apps(call: CallbackQuery, child, bot_admin):
         apps = (await session.execute(
             select(Application).where(Application.bot_id == child.id, Application.status == "pending"))).scalars().all()
     if not apps:
-        return await safe_edit(call, "📥 Нет новых заявок.", child_admin_menu_kb(bot_admin.is_main, perms(bot_admin)))
+        return await safe_edit(call, "📥 Нет новых заявок.",
+                               child_admin_menu_kb(bot_admin.is_main, perms(bot_admin), child.ad_disabled))
     app = apps[0]
     await safe_edit(call,
                     f"📥 <b>Заявка #{app.id}</b>\nРоль: {app.role_name}\n@ {app.player_username}\n\nОсталось заявок: {len(apps)}",
@@ -411,3 +436,21 @@ async def decline_application(call: CallbackQuery, child, bot_admin):
     await safe_edit(call, f"❌ Заявка #{app_id} отклонена.")
     await call.answer("Отклонено")
     await call.bot.send_message(app.player_id, f"Заявка #{app_id} отклонена.")
+
+
+# --- ОТКЛЮЧЕНИЕ РЕКЛАМЫ ---
+@router.callback_query(F.data == "admin:remove_ads")
+async def remove_ads(call: CallbackQuery, child, bot_admin):
+    if not bot_admin.is_main: return await call.answer("Только главный админ", show_alert=True)
+
+    url = f"https://t.me/{MOTHER_BOT_USERNAME}?start=pay_ad_{child.id}"
+
+    kb = InlineKeyboardBuilder()
+    kb.button(text="💳 Перейти к оплате", url=url)
+    kb.button(text="⬅️ Назад", callback_data="admin:menu")
+    kb.adjust(1)
+
+    await safe_edit(call,
+                    "💳 <b>Отключение рекламы</b>\n\nНажми на кнопку ниже, чтобы перейти в материнский бот и оплатить отключение рекламы через Telegram Stars.",
+                    kb.as_markup())
+    await call.answer()
