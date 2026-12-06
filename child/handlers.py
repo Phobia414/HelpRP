@@ -6,15 +6,20 @@ from aiogram.filters import CommandStart
 from aiogram.exceptions import TelegramBadRequest
 from sqlalchemy import select
 from database import async_session
-from models import Role, SurveyQuestion, Application, BotAdmin
+from models import Role, SurveyQuestion, Application, BotAdmin, MotherConfig
 from keyboards import role_select_kb, application_kb
 from child.states import SurveyStates
 
 router = Router()
 
 
-def ad_block(child) -> str:
-    return "" if child.ad_disabled else "\n\n──────────────\n📢 *Реклама платформы*"
+async def ad_block(child) -> str:
+    if child.ad_disabled: return ""
+    async with async_session() as session:
+        cfg = (await session.execute(select(MotherConfig).where(MotherConfig.id == 1))).scalar_one_or_none()
+        if cfg:
+            return f"\n\n──────────────\n{cfg.ad_text}"
+    return ""
 
 
 async def safe_edit(call: CallbackQuery, text: str, kb=None):
@@ -28,14 +33,13 @@ async def safe_edit(call: CallbackQuery, text: str, kb=None):
 @router.message(CommandStart())
 async def child_start(message: Message, child, state: FSMContext):
     await state.clear()
-    text = (child.welcome_text or "Добро пожаловать!") + ad_block(child)
+    text = (child.welcome_text or "Добро пожаловать!") + await ad_block(child)
     await message.answer(text)
 
     async with async_session() as session:
         roles = (
             await session.execute(select(Role).where(Role.bot_id == child.id, Role.is_hidden == False))).scalars().all()
-    if not roles:
-        return await message.answer("Пока нет доступных ролей.")
+    if not roles: return await message.answer("Пока нет доступных ролей.")
     await message.answer("Выбери роль:", reply_markup=role_select_kb(roles))
 
 
@@ -56,7 +60,7 @@ async def select_role(call: CallbackQuery, state: FSMContext, child):
         role = (
             await session.execute(select(Role).where(Role.id == role_id, Role.bot_id == child.id))).scalar_one_or_none()
     if not role or role.is_taken:
-        return await call.answer("Эта роль уже занята или недоступна.", show_alert=True)
+        return await call.answer("Недоступно", show_alert=True)
 
     await state.update_data(role_id=role.id, role_name=role.name)
 
@@ -70,11 +74,9 @@ async def select_role(call: CallbackQuery, state: FSMContext, child):
                 SurveyQuestion.order))).scalars().all()
         if not questions:
             return await safe_edit(call, "Анкета пока не настроена админом.")
-
         await state.update_data(questions=[q.id for q in questions], q_index=0, answers={})
         await state.set_state(SurveyStates.waiting_for_question_answer)
         await _ask_question(call, questions[0], 0, len(questions))
-
     await call.answer()
 
 

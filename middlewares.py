@@ -1,6 +1,6 @@
-import logging
+from typing import Any, Awaitable, Callable, Dict
 from aiogram import BaseMiddleware
-from aiogram.types import Message
+from aiogram.types import TelegramObject, Message
 from sqlalchemy import select
 from database import async_session
 from models import BotAdmin, ChildBot
@@ -9,10 +9,8 @@ from config import MOTHER_ADMIN_ID
 class MotherAdminMiddleware(BaseMiddleware):
     async def __call__(self, handler, event, data):
         user = data.get("event_from_user")
-        if user and user.id != MOTHER_ADMIN_ID:
-            if isinstance(event, Message):
-                await event.answer("⛔ Это бот платформы.")
-            return
+        # Передаем флаг, является ли юзер главным админом платформы
+        data["is_mother_admin"] = (user.id == MOTHER_ADMIN_ID) if user else False
         return await handler(event, data)
 
 class ChildContextMiddleware(BaseMiddleware):
@@ -23,9 +21,7 @@ class ChildContextMiddleware(BaseMiddleware):
 
         async with async_session() as session:
             child = (await session.execute(select(ChildBot).where(ChildBot.bot_id == bot.id))).scalar_one_or_none()
-            if not child:
-                logging.warning(f"Child {bot.id} not found in DB")
-                return
+            if not child: return
 
             admin = (await session.execute(select(BotAdmin).where(BotAdmin.bot_id == child.id, BotAdmin.user_id == user.id))).scalar_one_or_none()
             data["child"] = child

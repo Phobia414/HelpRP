@@ -32,7 +32,6 @@ async def start_mother_bot():
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     await init_db()
-
     async with async_session() as session:
         children = (await session.execute(select(ChildBot).where(ChildBot.is_active == True))).scalars().all()
         for child in children:
@@ -53,7 +52,6 @@ app = FastAPI(lifespan=lifespan)
 
 @app.post("/webhook/{bot_id}")
 async def telegram_webhook(bot_id: int, request: Request):
-    # ИСПРАВЛЕНО: теперь вызывается правильный метод process_update
     return await bot_manager.process_update(bot_id, request)
 
 

@@ -2,13 +2,11 @@ from sqlalchemy import BigInteger, Boolean, Column, DateTime, ForeignKey, Intege
 from sqlalchemy.orm import relationship
 from database import Base
 
-
 class MotherConfig(Base):
     __tablename__ = "mother_config"
     id = Column(Integer, primary_key=True, default=1)
     ad_text = Column(Text, default="📢 Создай своего ролевого бота за 5 минут — @your_platform_bot")
     ad_price_stars = Column(Integer, default=100)
-
 
 class ChildBot(Base):
     __tablename__ = "child_bots"
@@ -26,11 +24,18 @@ class ChildBot(Base):
     is_active = Column(Boolean, default=True)
     created_at = Column(DateTime, default=func.now())
 
+    regions = relationship("ChildRegion", back_populates="bot", cascade="all, delete-orphan")
     roles = relationship("Role", back_populates="bot", cascade="all, delete-orphan")
     questions = relationship("SurveyQuestion", back_populates="bot", cascade="all, delete-orphan")
     admins = relationship("BotAdmin", back_populates="bot", cascade="all, delete-orphan")
     applications = relationship("Application", back_populates="bot", cascade="all, delete-orphan")
 
+class ChildRegion(Base):
+    __tablename__ = "child_regions"
+    id = Column(Integer, primary_key=True)
+    bot_id = Column(Integer, ForeignKey("child_bots.id", ondelete="CASCADE"), nullable=False)
+    name = Column(String(64), nullable=False)
+    bot = relationship("ChildBot", back_populates="regions")
 
 class BotAdmin(Base):
     __tablename__ = "bot_admins"
@@ -39,31 +44,26 @@ class BotAdmin(Base):
     bot_id = Column(Integer, ForeignKey("child_bots.id", ondelete="CASCADE"), nullable=False)
     user_id = Column(BigInteger, nullable=False)
     is_main = Column(Boolean, default=False)
-
-    # Права
     can_accept = Column(Boolean, default=True)
     can_decline = Column(Boolean, default=True)
     can_message_players = Column(Boolean, default=True)
     can_edit_roles = Column(Boolean, default=True)
     can_edit_survey = Column(Boolean, default=True)
     can_edit_welcome = Column(Boolean, default=True)
-    can_edit_link_mode = Column(Boolean, default=False)  # <--- ВОТ ЭТА СТРОКА БЫЛА ПРОПУЩЕНА
+    can_edit_link_mode = Column(Boolean, default=False)
     can_manage_admins = Column(Boolean, default=False)
-
     bot = relationship("ChildBot", back_populates="admins")
-
 
 class Role(Base):
     __tablename__ = "roles"
     id = Column(Integer, primary_key=True)
     bot_id = Column(Integer, ForeignKey("child_bots.id", ondelete="CASCADE"), nullable=False)
-    name = Column(String(128), nullable=False)
     region = Column(String(64), default="Без региона")
+    name = Column(String(128), nullable=False)
     role_type = Column(String(16), default="canon")
     is_hidden = Column(Boolean, default=False)
     is_taken = Column(Boolean, default=False)
     bot = relationship("ChildBot", back_populates="roles")
-
 
 class SurveyQuestion(Base):
     __tablename__ = "survey_questions"
@@ -74,7 +74,6 @@ class SurveyQuestion(Base):
     answer_type = Column(String(16), default="text")
     buttons_json = Column(Text, nullable=True)
     bot = relationship("ChildBot", back_populates="questions")
-
 
 class Application(Base):
     __tablename__ = "applications"
