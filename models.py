@@ -18,7 +18,7 @@ class ChildBot(Base):
     welcome_text = Column(Text, default="Добро пожаловать! Выбери роль и заполни анкету.")
     survey_mode = Column(String(16), default="questions")
     survey_template = Column(Text, nullable=True)
-    link_mode = Column(String(16), default="manual")
+    link_mode = Column(String(16), default="manual") # auto | manual
     link_url = Column(String(512), nullable=True)
     ad_disabled = Column(Boolean, default=False)
     is_active = Column(Boolean, default=True)
@@ -50,6 +50,7 @@ class Role(Base):
     id = Column(Integer, primary_key=True)
     bot_id = Column(Integer, ForeignKey("child_bots.id", ondelete="CASCADE"), nullable=False)
     name = Column(String(128), nullable=False)
+    category = Column(String(64), nullable=True) # <--- ДОБАВЛЕНО: Категория (Мондштадт и т.д.)
     role_type = Column(String(16), default="canon")
     is_hidden = Column(Boolean, default=False)
     is_taken = Column(Boolean, default=False)
