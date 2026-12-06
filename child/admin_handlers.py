@@ -51,7 +51,6 @@ async def back_to_admin_menu(call: CallbackQuery, child, bot_admin):
     await call.answer()
 
 
-# --- РОЛИ (Кастомные регионы) ---
 @router.callback_query(F.data == "admin:roles")
 async def list_regions(call: CallbackQuery, child, bot_admin):
     if not bot_admin: return await call.answer("Нет прав", show_alert=True)
@@ -99,7 +98,6 @@ async def list_roles_in_region(call: CallbackQuery, child, bot_admin):
     await call.answer()
 
 
-# ОБРАБОТЧИК ДОБАВЛЕНИЯ ОДНОЙ РОЛИ (которого не хватало)
 @router.callback_query(F.data.startswith("admin:role_add:"))
 async def role_add_start(call: CallbackQuery, state: FSMContext, bot_admin):
     if not bot_admin: return await call.answer("Нет прав", show_alert=True)
@@ -222,7 +220,6 @@ async def del_role(call: CallbackQuery, child, bot_admin):
     await safe_edit(call, f"🎭 Роли в регионе <b>{region}</b>:", admin_roles_in_region_kb(region, roles))
 
 
-# --- АНКЕТА, ПРИВЕТСТВИЕ, ССЫЛКА, АДМИНЫ, ЗАЯВКИ (без изменений, все работает) ---
 @router.callback_query(F.data == "admin:survey")
 async def survey_menu(call: CallbackQuery, child, bot_admin):
     if not bot_admin: return await call.answer("Нет прав")
@@ -499,8 +496,3 @@ async def remove_ads(call: CallbackQuery, child, bot_admin):
                     "💳 <b>Отключение рекламы</b>\n\nНажми на кнопку ниже, чтобы перейти в материнский бот и оплатить отключение рекламы через Telegram Stars.",
                     kb.as_markup())
     await call.answer()
-
-
-@router.callback_query()
-async def fallback_admin_callback(call: CallbackQuery):
-    await call.answer("⚠️ Эта кнопка устарела. Пожалуйста, отправь /admin заново.", show_alert=True)
