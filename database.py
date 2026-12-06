@@ -3,7 +3,7 @@ from sqlalchemy.orm import DeclarativeBase
 from config import DATABASE_URL
 import os
 
-if not os.path.exists("data"):
+if DATABASE_URL.startswith("sqlite") and not os.path.exists("data"):
     os.makedirs("data")
 
 engine = create_async_engine(DATABASE_URL, echo=False)

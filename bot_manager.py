@@ -7,26 +7,20 @@ from middlewares import ChildContextMiddleware
 from child.handlers import router as child_user_router
 from child.admin_handlers import router as child_admin_router
 
-
 class BotManager:
     def __init__(self):
         self.bots = {}
         self.dispatchers = {}
 
     async def add_bot(self, token: str, bot_id: int):
-        if bot_id in self.bots:
-            return
-
-        # Убрали try-except, чтобы ошибки не скрывались
+        if bot_id in self.bots: return
         bot = Bot(token=token, default=DefaultBotProperties(parse_mode="HTML"))
         dp = Dispatcher(storage=MemoryStorage())
         dp.message.middleware(ChildContextMiddleware())
         dp.callback_query.middleware(ChildContextMiddleware())
         dp.include_routers(child_admin_router, child_user_router)
-
         self.bots[bot_id] = bot
         self.dispatchers[bot_id] = dp
-        logging.info(f"Бот {bot_id} добавлен в менеджер.")
 
     async def remove_bot(self, bot_id: int):
         if bot_id in self.bots:
@@ -35,20 +29,15 @@ class BotManager:
             try:
                 await bot.delete_webhook()
                 await bot.session.close()
-            except:
-                pass
-            logging.info(f"Бот {bot_id} удален из менеджера.")
+            except: pass
 
     async def process_update(self, bot_id: int, request: Request):
         bot = self.bots.get(bot_id)
         dp = self.dispatchers.get(bot_id)
-        if not bot or not dp:
-            return {"status": "bot_not_running"}
-
+        if not bot or not dp: return {"status": "bot_not_running"}
         from aiogram.types import Update
         update = Update(**await request.json())
         await dp.feed_webhook_update(bot, update)
         return {"status": "ok"}
-
 
 bot_manager = BotManager()

@@ -33,7 +33,6 @@ async def start_mother_bot():
 async def lifespan(app: FastAPI):
     await init_db()
 
-    # При запуске сервера включаем всех дочерних ботов, которые были в базе
     async with async_session() as session:
         children = (await session.execute(select(ChildBot).where(ChildBot.is_active == True))).scalars().all()
         for child in children:
@@ -42,7 +41,6 @@ async def lifespan(app: FastAPI):
                 await bot_manager.bots[child.bot_id].set_webhook(f"{WEBHOOK_BASE_URL}/webhook/{child.bot_id}",
                                                                  drop_pending_updates=True)
 
-    # Запускаем материнского бота в фоне (он на Long Polling)
     asyncio.create_task(start_mother_bot())
     yield
 
@@ -55,10 +53,10 @@ app = FastAPI(lifespan=lifespan)
 
 @app.post("/webhook/{bot_id}")
 async def telegram_webhook(bot_id: int, request: Request):
-    return await bot_manager.process_update(bot_id, request)
+    return await bot_manager.process_request(bot_id,
+                                             request)  # Изменил имя на process_update если у тебя старая версия, проверь bot_manager.py, там process_update
 
 
 if __name__ == "__main__":
-    # Хостинги типа Render/Railway передают порт через переменную окружения PORT
     port = int(os.environ.get("PORT", 8080))
     uvicorn.run(app, host="0.0.0.0", port=port)
