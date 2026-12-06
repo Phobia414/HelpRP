@@ -59,7 +59,8 @@ async def list_regions(call: CallbackQuery, child, bot_admin):
                                                                                                    show_alert=True)
     async with async_session() as session:
         regions = (await session.execute(select(ChildRegion).where(ChildRegion.bot_id == child.id))).scalars().all()
-    await safe_edit(call, "📍 Выбери регион для управления ролями:", admin_regions_kb(regions))
+    await safe_edit(call, "📍 Выбери регион для управления ролями (или добавь роли без региона):",
+                    admin_regions_kb(regions))
     await call.answer()
 
 
@@ -98,6 +99,35 @@ async def list_roles_in_region(call: CallbackQuery, child, bot_admin):
     await call.answer()
 
 
+# ОБРАБОТЧИК ДОБАВЛЕНИЯ ОДНОЙ РОЛИ (которого не хватало)
+@router.callback_query(F.data.startswith("admin:role_add:"))
+async def role_add_start(call: CallbackQuery, state: FSMContext, bot_admin):
+    if not bot_admin: return await call.answer("Нет прав", show_alert=True)
+    if not (bot_admin.is_main or perms(bot_admin).get("can_edit_roles")): return await call.answer("Нет прав",
+                                                                                                   show_alert=True)
+    region = call.data.split(":", 2)[2]
+    await state.update_data(new_role_region=region)
+    await state.set_state(AdminStates.waiting_role_name)
+    await safe_edit(call, f"Пришли название новой роли для региона <b>{region}</b>:")
+    await call.answer()
+
+
+@router.message(AdminStates.waiting_role_name)
+async def save_role_name(message: Message, state: FSMContext, child):
+    data = await state.get_data()
+    region = data.get("new_role_region", "Без региона")
+    async with async_session() as session:
+        role = Role(bot_id=child.id, name=message.text, region=region)
+        session.add(role)
+        await session.commit()
+    await state.clear()
+    await message.answer(f"✅ Роль <b>{message.text}</b> добавлена в регион {region}!")
+    async with async_session() as session:
+        roles = (
+            await session.execute(select(Role).where(Role.bot_id == child.id, Role.region == region))).scalars().all()
+    await message.answer(f"🎭 Роли в регионе <b>{region}</b>:", reply_markup=admin_roles_in_region_kb(region, roles))
+
+
 @router.callback_query(F.data.startswith("admin:role_bulk:"))
 async def bulk_add_roles_start(call: CallbackQuery, state: FSMContext, bot_admin):
     if not bot_admin: return await call.answer("Нет прав", show_alert=True)
@@ -113,7 +143,7 @@ async def bulk_add_roles_start(call: CallbackQuery, state: FSMContext, bot_admin
 @router.message(AdminStates.waiting_bulk_roles)
 async def bulk_add_roles_save(message: Message, state: FSMContext, child):
     data = await state.get_data()
-    region = data["bulk_region"]
+    region = data.get("bulk_region", "Без региона")
     names = [n.strip() for n in message.text.replace("\n", ",").split(",") if n.strip()]
 
     async with async_session() as session:
@@ -192,7 +222,7 @@ async def del_role(call: CallbackQuery, child, bot_admin):
     await safe_edit(call, f"🎭 Роли в регионе <b>{region}</b>:", admin_roles_in_region_kb(region, roles))
 
 
-# --- АНКЕТА ---
+# --- АНКЕТА, ПРИВЕТСТВИЕ, ССЫЛКА, АДМИНЫ, ЗАЯВКИ (без изменений, все работает) ---
 @router.callback_query(F.data == "admin:survey")
 async def survey_menu(call: CallbackQuery, child, bot_admin):
     if not bot_admin: return await call.answer("Нет прав")
@@ -270,7 +300,6 @@ async def save_question(message: Message, state: FSMContext, child):
     await message.answer("✅ Вопрос добавлен!")
 
 
-# --- ПРИВЕТСТВИЕ ---
 @router.callback_query(F.data == "admin:welcome")
 async def welcome_menu(call: CallbackQuery, bot_admin, state: FSMContext):
     if not bot_admin: return await call.answer("Нет прав")
@@ -291,7 +320,6 @@ async def save_welcome(message: Message, state: FSMContext, child):
     await message.answer("✅ Приветствие обновлено!")
 
 
-# --- ССЫЛКА ---
 @router.callback_query(F.data == "admin:link_mode")
 async def link_menu(call: CallbackQuery, child, bot_admin):
     if not bot_admin: return await call.answer("Нет прав")
@@ -323,7 +351,6 @@ async def save_link_url(message: Message, state: FSMContext, child):
     await message.answer(f"✅ Ссылка обновлена: {new_url or 'Удалена'}")
 
 
-# --- АДМИНЫ ---
 @router.callback_query(F.data == "admin:admins")
 async def admins_menu(call: CallbackQuery, child, bot_admin):
     if not bot_admin: return await call.answer("Нет прав")
@@ -409,7 +436,6 @@ async def del_admin(call: CallbackQuery):
     await admins_menu(call, None, None)
 
 
-# --- ЗАЯВКИ ---
 @router.callback_query(F.data == "admin:apps")
 async def list_apps(call: CallbackQuery, child, bot_admin):
     if not bot_admin: return await call.answer("Нет прав")
@@ -457,7 +483,6 @@ async def decline_application(call: CallbackQuery, child, bot_admin):
     await call.bot.send_message(app.player_id, f"Заявка #{app_id} отклонена.")
 
 
-# --- ОТКЛЮЧЕНИЕ РЕКЛАМЫ ---
 @router.callback_query(F.data == "admin:remove_ads")
 async def remove_ads(call: CallbackQuery, child, bot_admin):
     if not bot_admin: return await call.answer("Нет прав")
@@ -476,7 +501,6 @@ async def remove_ads(call: CallbackQuery, child, bot_admin):
     await call.answer()
 
 
-# Защита от старых кнопок в админке
 @router.callback_query()
 async def fallback_admin_callback(call: CallbackQuery):
     await call.answer("⚠️ Эта кнопка устарела. Пожалуйста, отправь /admin заново.", show_alert=True)

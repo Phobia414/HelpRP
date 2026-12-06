@@ -15,7 +15,6 @@ from child.states import MotherStates
 
 router = Router()
 
-
 async def get_config():
     async with async_session() as session:
         cfg = (await session.execute(select(MotherConfig).where(MotherConfig.id == 1))).scalar_one_or_none()
@@ -26,6 +25,9 @@ async def get_config():
             await session.refresh(cfg)
         return cfg
 
+async def render_mother_menu(message: Message, is_mother_admin: bool):
+    text = "👑 <b>Материнский бот платформы</b>\n\nПодключи дочернего бота, настрой рекламу и цену отключения." if is_mother_admin else "🤖 <b>Привет!</b>\n\nЯ бот-платформа для создания ролевых ботов. Если ты владелец бота и хочешь отключить рекламу, перейди по ссылке из своего бота."
+    await message.answer(text, reply_markup=mother_menu_kb(is_mother_admin))
 
 @router.message(CommandStart())
 async def mother_start(message: Message, is_mother_admin: bool, state: FSMContext, command: CommandStart):
@@ -35,16 +37,12 @@ async def mother_start(message: Message, is_mother_admin: bool, state: FSMContex
         await send_ad_invoice(message.bot, message.chat.id, child_id)
         return
 
-    text = "👑 <b>Материнский бот платформы</b>\n\nПодключи дочернего бота, настрой рекламу и цену отключения." if is_mother_admin else "🤖 <b>Привет!</b>\n\nЯ бот-платформа для создания ролевых ботов. Если ты владелец бота и хочешь отключить рекламу, перейди по ссылке из своего бота."
-    await message.answer(text, reply_markup=mother_menu_kb(is_mother_admin))
-
+    await render_mother_menu(message, is_mother_admin)
 
 @router.callback_query(F.data == "mother:info")
 async def mother_info(call: CallbackQuery):
-    await call.message.edit_text(
-        "Этот бот управляет дочерними ботами. Чтобы отключить рекламу, нажмите кнопку в вашем боте.")
+    await call.message.edit_text("Этот бот управляет дочерними ботами. Чтобы отключить рекламу, нажмите кнопку в вашем боте.")
     await call.answer()
-
 
 @router.callback_query(F.data == "mother:back")
 async def mother_back(call: CallbackQuery, is_mother_admin: bool, state: FSMContext):
@@ -303,7 +301,8 @@ async def do_broadcast(message: Message, state: FSMContext, is_mother_admin: boo
             fail += 1
 
     await message.answer(f"✅ Рассылка завершена.\nУспешно: {success}\nОшибок: {fail}")
-    await mother_start(message, is_mother_admin, None, None)
+    # ИСПРАВЛЕНИЕ: вызываем render_mother_menu, а не mother_start, чтобы не требовать FSMContext
+    await render_mother_menu(message, is_mother_admin)
 
 
 # Защита от старых кнопок в материнском боте

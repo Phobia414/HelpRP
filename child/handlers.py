@@ -7,7 +7,7 @@ from aiogram.exceptions import TelegramBadRequest
 from sqlalchemy import select
 from database import async_session
 from models import Role, SurveyQuestion, Application, BotAdmin, MotherConfig
-from keyboards import role_select_kb, application_kb
+from keyboards import user_regions_kb, user_roles_in_region_kb, application_kb
 from child.states import SurveyStates
 
 router = Router()
@@ -36,11 +36,15 @@ async def child_start(message: Message, child, state: FSMContext):
     text = (child.welcome_text or "Добро пожаловать!") + await ad_block(child)
     await message.answer(text)
 
+    # Получаем уникальные регионы из ролей
     async with async_session() as session:
         roles = (
             await session.execute(select(Role).where(Role.bot_id == child.id, Role.is_hidden == False))).scalars().all()
+
     if not roles: return await message.answer("Пока нет доступных ролей.")
-    await message.answer("Выбери роль:", reply_markup=role_select_kb(roles))
+
+    regions = sorted(list(set(r.region for r in roles)))
+    await message.answer("Выбери регион:", reply_markup=user_regions_kb(regions))
 
 
 @router.callback_query(F.data == "child:back_to_menu")
@@ -49,7 +53,19 @@ async def back_to_menu(call: CallbackQuery, state: FSMContext, child):
     async with async_session() as session:
         roles = (
             await session.execute(select(Role).where(Role.bot_id == child.id, Role.is_hidden == False))).scalars().all()
-    await safe_edit(call, "Выбери роль:", role_select_kb(roles))
+    regions = sorted(list(set(r.region for r in roles)))
+    await safe_edit(call, "Выбери регион:", user_regions_kb(regions))
+    await call.answer()
+
+
+@router.callback_query(F.data.startswith("child:user_region:"))
+async def show_region_roles(call: CallbackQuery, child):
+    region = call.data.split(":", 2)[2]
+    async with async_session() as session:
+        roles = (await session.execute(select(Role).where(Role.bot_id == child.id, Role.region == region,
+                                                          Role.is_hidden == False))).scalars().all()
+
+    await safe_edit(call, f"📍 Роли в регионе <b>{region}</b>:", user_roles_in_region_kb(region, roles))
     await call.answer()
 
 
@@ -199,7 +215,6 @@ async def submit_application(call: CallbackQuery, state: FSMContext, child):
     await call.answer("Отправлено")
 
 
-# Защита от старых кнопок у игрока
 @router.callback_query()
 async def fallback_child_callback(call: CallbackQuery):
     await call.answer("⚠️ Эта кнопка устарела. Пожалуйста, отправь /start заново.", show_alert=True)
