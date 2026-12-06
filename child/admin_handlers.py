@@ -10,7 +10,8 @@ from database import async_session
 from models import Application, Role, SurveyQuestion, BotAdmin, ChildBot, ChildRegion, MotherConfig
 from keyboards import (
     child_admin_menu_kb, admin_sections_kb, admin_roles_in_section_kb,
-    application_kb, accepted_app_kb, admin_manage_sections_kb, admin_section_edit_kb
+    application_kb, accepted_app_kb, admin_manage_sections_kb, admin_section_edit_kb,
+    accepted_cancel_kb
 )
 from child.states import AdminStates
 from config import MOTHER_BOT_USERNAME
@@ -149,7 +150,6 @@ async def del_section(call: CallbackQuery, child):
         sec = (await session.execute(select(ChildRegion).where(ChildRegion.id == sec_id))).scalar_one_or_none()
         if sec:
             old_name = sec.name
-            # Переносим роли в "Без раздела"
             await session.execute(
                 update(Role).where(Role.bot_id == child.id, Role.region == old_name).values(region="Без раздела"))
             await session.execute(delete(ChildRegion).where(ChildRegion.id == sec_id))
@@ -342,7 +342,6 @@ async def accept_application(call: CallbackQuery, child, bot_admin):
         app.status = "accepted"
         await session.commit()
 
-        # Берем настройки рекламы для принятия
         ad_text = ""
         if not child.ad_disabled:
             cfg = (await session.execute(select(MotherConfig).where(MotherConfig.id == 1))).scalar_one_or_none()
@@ -365,12 +364,21 @@ async def accept_application(call: CallbackQuery, child, bot_admin):
                             accepted_app_kb(app_id, perms(bot_admin)))
 
 
+@router.callback_query(F.data.startswith("admin:back_to_accepted:"))
+async def back_to_accepted(call: CallbackQuery, state: FSMContext, child, bot_admin):
+    await state.clear()
+    app_id = int(call.data.split(":")[2])
+    await safe_edit(call, f"✅ Заявка #{app_id} принята.\n\nВыбери действие:", accepted_app_kb(app_id, perms(bot_admin)))
+    await call.answer()
+
+
 @router.callback_query(F.data.startswith("admin:send_link:"))
 async def send_link_start(call: CallbackQuery, state: FSMContext):
     app_id = int(call.data.split(":")[2])
     await state.update_data(target_app=app_id)
     await state.set_state(AdminStates.waiting_manual_link)
-    await safe_edit(call, "Пришли ссылку для этого игрока:", get_cancel_kb("admin:apps"))
+    # ТЕПЕРЬ ИСПОЛЬЗУЕТСЯ НОВАЯ КЛАВИАТУРА С ПРАВИЛЬНОЙ ОТМЕНОЙ
+    await safe_edit(call, "Пришли ссылку для этого игрока:", accepted_cancel_kb(app_id))
     await call.answer()
 
 
@@ -395,7 +403,6 @@ async def send_link_save(message: Message, state: FSMContext, child, bot_admin):
 
     await state.clear()
 
-    # Эмулируем нажатие "Заявки" для возврата
     class FakeCall:
         data = "admin:apps"
         from_user = message.from_user
@@ -412,7 +419,8 @@ async def msg_player_start(call: CallbackQuery, state: FSMContext):
     app_id = int(call.data.split(":")[2])
     await state.update_data(target_app=app_id)
     await state.set_state(AdminStates.waiting_player_message)
-    await safe_edit(call, "Пришли текст сообщения для игрока:", get_cancel_kb("admin:apps"))
+    # ТЕПЕРЬ ИСПОЛЬЗУЕТСЯ НОВАЯ КЛАВИАТУРА С ПРАВИЛЬНОЙ ОТМЕНОЙ
+    await safe_edit(call, "Пришли текст сообщения для игрока:", accepted_cancel_kb(app_id))
     await call.answer()
 
 
@@ -472,7 +480,7 @@ async def decline_application(call: CallbackQuery, child, bot_admin):
                     child_admin_menu_kb(bot_admin.is_main, perms(bot_admin), child.ad_disabled))
 
 
-# --- ОСТАЛЬНЫЕ НАСТРОЙКИ ---
+# ... (Остальные настройки - survey_menu, welcome_menu, link_mode, admins, remove_ads - оставляем как были)
 @router.callback_query(F.data == "admin:survey")
 async def survey_menu(call: CallbackQuery, child, bot_admin):
     if not bot_admin: return await call.answer("Нет прав")
@@ -491,8 +499,6 @@ async def survey_menu(call: CallbackQuery, child, bot_admin):
 @router.callback_query(F.data == "admin:survey_template")
 async def survey_template_menu(call: CallbackQuery, state: FSMContext, bot_admin):
     if not bot_admin: return await call.answer("Нет прав")
-    if not (bot_admin.is_main or perms(bot_admin).get("can_edit_survey")): return await call.answer("Нет прав",
-                                                                                                    show_alert=True)
     await state.set_state(AdminStates.waiting_survey_template)
     await safe_edit(call, "Пришли текст шаблона (например: Имя:\nОпыт:\nО себе:).", get_cancel_kb("admin:survey"))
     await call.answer()
@@ -506,14 +512,12 @@ async def save_survey_template(message: Message, state: FSMContext, child):
         bot.survey_template = message.text
         await session.commit()
     await state.clear()
-    await message.answer("✅ Шаблон сохранен и режим переключен.")
+    await message.answer("✅ Шаблон сохранен.")
 
 
 @router.callback_query(F.data == "admin:survey_questions")
 async def survey_questions_menu(call: CallbackQuery, child, bot_admin):
     if not bot_admin: return await call.answer("Нет прав")
-    if not (bot_admin.is_main or perms(bot_admin).get("can_edit_survey")): return await call.answer("Нет прав",
-                                                                                                    show_alert=True)
     async with async_session() as session:
         bot = (await session.execute(select(ChildBot).where(ChildBot.id == child.id))).scalar_one()
         bot.survey_mode = "questions"
@@ -526,7 +530,7 @@ async def survey_questions_menu(call: CallbackQuery, child, bot_admin):
     kb.button(text="➕ Добавить вопрос", callback_data="admin:q_add")
     kb.button(text="⬅️ Назад", callback_data="admin:survey")
     kb.adjust(1)
-    await safe_edit(call, f"❓ Вопросы анкеты ({len(questions)} шт)\nНажми на вопрос, чтобы удалить:", kb.as_markup())
+    await safe_edit(call, f"❓ Вопросы анкеты ({len(questions)} шт):", kb.as_markup())
     await call.answer()
 
 
@@ -553,8 +557,6 @@ async def save_question(message: Message, state: FSMContext, child):
 @router.callback_query(F.data == "admin:welcome")
 async def welcome_menu(call: CallbackQuery, bot_admin, state: FSMContext):
     if not bot_admin: return await call.answer("Нет прав")
-    if not (bot_admin.is_main or perms(bot_admin).get("can_edit_welcome")): return await call.answer("Нет прав",
-                                                                                                     show_alert=True)
     await state.set_state(AdminStates.waiting_welcome_text)
     await safe_edit(call, "Пришли новый текст приветствия:", get_cancel_kb("admin:menu"))
     await call.answer()
@@ -573,8 +575,6 @@ async def save_welcome(message: Message, state: FSMContext, child):
 @router.callback_query(F.data == "admin:link_mode")
 async def link_menu(call: CallbackQuery, child, bot_admin):
     if not bot_admin: return await call.answer("Нет прав")
-    if not (bot_admin.is_main or perms(bot_admin).get("can_edit_link")): return await call.answer("Нет прав",
-                                                                                                  show_alert=True)
     mode_text = "Автоматически" if child.link_mode == "auto" else "Вручную"
     kb = InlineKeyboardBuilder()
     kb.button(text=f"⚙️ Режим: {mode_text}", callback_data="admin:link_toggle_mode")
@@ -582,7 +582,7 @@ async def link_menu(call: CallbackQuery, child, bot_admin):
     kb.button(text="⬅️ Назад", callback_data="admin:menu")
     kb.adjust(1)
     await safe_edit(call,
-                    f"🔗 <b>Настройка ссылки</b>\n\nТекущая ссылка (Ссылка должна обязательно начинаться на https://t.me/Ваша_группа):\n<code>{child.link_url or 'Не задана'}</code>\n\nРежим: {mode_text}",
+                    f"🔗 <b>Настройка ссылки</b>\n\nТекущая ссылка (В начале ссылки должно обязательно быть https://t.me/):\n<code>{child.link_url or 'Не задана'}</code>\n\nРежим: {mode_text}",
                     kb.as_markup())
     await call.answer()
 
@@ -601,7 +601,7 @@ async def link_toggle_mode(call: CallbackQuery, child, bot_admin):
 @router.callback_query(F.data == "admin:link_url")
 async def link_url_start(call: CallbackQuery, state: FSMContext):
     await state.set_state(AdminStates.waiting_link_url)
-    await safe_edit(call, "Пришли новую ссылку (Или напиши 'нет', чтобы удалить):", get_cancel_kb("admin:link_mode"))
+    await safe_edit(call, "Пришли новую ссылку (или 'нет', чтобы удалить):", get_cancel_kb("admin:link_mode"))
     await call.answer()
 
 

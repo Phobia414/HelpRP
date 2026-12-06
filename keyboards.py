@@ -111,3 +111,8 @@ def accepted_app_kb(app_id: int, perms: dict) -> InlineKeyboardMarkup:
     kb.button(text="⬅️ В меню", callback_data="admin:menu")
     kb.adjust(1)
     return kb.as_markup()
+def accepted_cancel_kb(app_id: int) -> InlineKeyboardMarkup:
+    kb = InlineKeyboardBuilder()
+    # Возврат к меню действий с этой заявкой
+    kb.button(text="⬅️ Отмена", callback_data=f"admin:back_to_accepted:{app_id}")
+    return kb.as_markup()
