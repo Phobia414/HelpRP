@@ -48,12 +48,12 @@ async def child_start(message: Message, child, state: FSMContext):
             await session.execute(select(SurveyQuestion).where(SurveyQuestion.bot_id == child.id))).scalars().all()
         fandoms = (await session.execute(select(ChildFandom).where(ChildFandom.bot_id == child.id))).scalars().all()
 
-    # 1. Если есть фандомы, ВСЕГДА показываем их первыми
     if fandoms:
-        await message.answer("Выбери фандом:", reply_markup=user_fandoms_kb([f.name for f in fandoms]))
+        # ТУТ ПЕРЕДАЕТСЯ child.show_direct_survey_btn
+        await message.answer("Выбери фандом:",
+                             reply_markup=user_fandoms_kb([f.name for f in fandoms], child.show_direct_survey_btn))
         return
 
-    # 2. Если фандомов нет и ролей нет - проверяем анкету
     if not roles:
         has_survey = bool(questions) or (child.survey_mode == "template" and child.survey_template)
         if has_survey:
@@ -74,12 +74,34 @@ async def child_start(message: Message, child, state: FSMContext):
             await message.answer("Пока нет доступных ролей или анкет.")
         return
 
-    # 3. Если роли есть, а фандомов нет - показываем разделы или роли
     regions = sorted(list(set(r.region for r in roles)))
     if len(regions) > 1 or regions[0] != "Без раздела":
-        await message.answer("Выбери раздел:", reply_markup=user_sections_kb("Без фандома", regions))
+        await message.answer("Выбери раздел:",
+                             reply_markup=user_sections_kb("Без фандома", regions, child.show_direct_survey_btn))
     else:
-        await message.answer("Выбери роль:", user_roles_in_section_kb("Без раздела", roles))
+        await message.answer("Выбери роль:",
+                             user_roles_in_section_kb("Без раздела", roles, child.show_direct_survey_btn))
+
+
+@router.callback_query(F.data == "child:direct_survey")
+async def direct_survey_start(call: CallbackQuery, state: FSMContext, child):
+    async with async_session() as session:
+        questions = (await session.execute(select(SurveyQuestion).where(SurveyQuestion.bot_id == child.id).order_by(
+            SurveyQuestion.order))).scalars().all()
+
+    await state.update_data(role_id=None, role_name="Без роли")
+
+    if child.survey_mode == "template":
+        await state.set_state(SurveyStates.waiting_for_template_survey)
+        template = child.survey_template or "Имя:\nОпыт:\nО себе:"
+        await safe_edit(call, f"Заполни анкету по шаблону и отправь одним сообщением:\n\n{template}")
+    else:
+        if not questions:
+            return await call.answer("Админ еще не добавил вопросы для анкеты.", show_alert=True)
+        await state.update_data(questions=[q.id for q in questions], q_index=0, answers={})
+        await state.set_state(SurveyStates.waiting_for_question_answer)
+        await _ask_question(call, questions[0], 0, len(questions))
+    await call.answer()
 
 
 @router.callback_query(F.data == "child:back_to_menu")
@@ -91,10 +113,12 @@ async def back_to_menu(call: CallbackQuery, state: FSMContext, child):
             await session.execute(select(Role).where(Role.bot_id == child.id, Role.is_hidden == False))).scalars().all()
 
     if fandoms:
-        await safe_edit(call, "Выбери фандом:", user_fandoms_kb([f.name for f in fandoms]))
+        # ТУТ ПЕРЕДАЕТСЯ child.show_direct_survey_btn
+        await safe_edit(call, "Выбери фандом:",
+                        user_fandoms_kb([f.name for f in fandoms], child.show_direct_survey_btn))
     else:
         regions = sorted(list(set(r.region for r in roles)))
-        await safe_edit(call, "Выбери раздел:", user_sections_kb("Без фандома", regions))
+        await safe_edit(call, "Выбери раздел:", user_sections_kb("Без фандома", regions, child.show_direct_survey_btn))
     await call.answer()
 
 
@@ -106,15 +130,18 @@ async def show_fandom_sections(call: CallbackQuery, child):
                                                                     ChildRegion.fandom_name == fandom))).scalars().all()
 
     if not sections:
-        # Если разделов в фандоме нет, возможно, роли лежат прямо в "Без раздела"
         roles = (await session.execute(select(Role).where(Role.bot_id == child.id, Role.region == "Без раздела",
                                                           Role.is_hidden == False))).scalars().all()
         if not roles:
-            return await safe_edit(call, f"В фандоме <b>{fandom}</b> пока нет ролей.", user_sections_kb(fandom, []))
-        await safe_edit(call, f"📍 Роли в фандоме <b>{fandom}</b>:", user_roles_in_section_kb("Без раздела", roles))
+            return await safe_edit(call, f"В фандоме <b>{fandom}</b> пока нет ролей.",
+                                   user_sections_kb(fandom, [], child.show_direct_survey_btn))
+        # ТУТ ПЕРЕДАЕТСЯ child.show_direct_survey_btn
+        await safe_edit(call, f"📍 Роли в фандоме <b>{fandom}</b>:",
+                        user_roles_in_section_kb("Без раздела", roles, child.show_direct_survey_btn))
     else:
+        # ТУТ ПЕРЕДАЕТСЯ child.show_direct_survey_btn
         await safe_edit(call, f"📍 Разделы в фандоме <b>{fandom}</b>:",
-                        user_sections_kb(fandom, [s.name for s in sections]))
+                        user_sections_kb(fandom, [s.name for s in sections], child.show_direct_survey_btn))
     await call.answer()
 
 
@@ -130,7 +157,9 @@ async def show_section_roles(call: CallbackQuery, child):
         kb = InlineKeyboardBuilder().button(text="⬅️ Назад", callback_data="child:back_to_menu").as_markup()
         return await safe_edit(call, f"В разделе <b>{section}</b> пока нет ролей.", kb)
 
-    await safe_edit(call, f"📍 Роли в разделе <b>{section}</b>:", user_roles_in_section_kb(section, roles))
+    # ТУТ ПЕРЕДАЕТСЯ child.show_direct_survey_btn
+    await safe_edit(call, f"📍 Роли в разделе <b>{section}</b>:",
+                    user_roles_in_section_kb(section, roles, child.show_direct_survey_btn))
     await call.answer()
 
 
