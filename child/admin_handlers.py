@@ -365,10 +365,9 @@ async def del_role(call: CallbackQuery, child, bot_admin):
     await safe_edit(call, f"🎭 Роли в разделе <b>{section}</b>:", admin_roles_in_section_kb(section, roles))
 
 
-# --- АНКЕТА (ИСПРАВЛЕНО) ---
+# --- АНКЕТА ---
 @router.callback_query(F.data == "admin:survey")
 async def survey_menu(call: CallbackQuery, child, bot_admin):
-    # Проверка прав теперь безопасна
     if not bot_admin or not (bot_admin.is_main or perms(bot_admin).get("can_edit_survey")):
         return await call.answer("Нет прав", show_alert=True)
 
@@ -400,7 +399,7 @@ async def toggle_direct_survey(call: CallbackQuery, child, bot_admin):
         child = bot
 
     await call.answer("Настройка изменена", show_alert=True)
-    # ТЕПЕРЬ ПЕРЕДАЕМ ПРАВИЛЬНЫЙ bot_admin
+    # ПЕРЕДАЕМ ИМЕННО bot_admin, А НЕ None
     await survey_menu(call, child, bot_admin)
 
 
