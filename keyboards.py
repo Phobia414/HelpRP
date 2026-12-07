@@ -2,11 +2,14 @@ from aiogram.utils.keyboard import InlineKeyboardBuilder
 from aiogram.types import InlineKeyboardMarkup
 
 
+# ==========================================
+# МАТЕРИНСКИЙ БОТ (Главное меню)
+# ==========================================
 def user_menu_kb() -> InlineKeyboardMarkup:
     kb = InlineKeyboardBuilder()
     kb.button(text="➕ Подключить бота", callback_data="mother:add_bot")
     kb.button(text="⚙️ Мои боты", callback_data="mother:my_bots")
-    kb.adjust(1)
+    kb.adjust(2)
     return kb.as_markup()
 
 
@@ -19,8 +22,13 @@ def admin_menu_kb() -> InlineKeyboardMarkup:
     return kb.as_markup()
 
 
+# ==========================================
+# ДОЧЕРНИЙ БОТ (Админ-панель)
+# ==========================================
 def child_admin_menu_kb(is_main: bool, perms: dict, ad_disabled: bool) -> InlineKeyboardMarkup:
     kb = InlineKeyboardBuilder()
+
+    # Основные настройки (по 2 в ряд)
     if is_main or perms.get("can_edit_roles"):
         kb.button(text="🎭 Роли", callback_data="admin:roles")
     if is_main or perms.get("can_edit_survey"):
@@ -28,12 +36,16 @@ def child_admin_menu_kb(is_main: bool, perms: dict, ad_disabled: bool) -> Inline
     if is_main or perms.get("can_edit_welcome"):
         kb.button(text="✏️ Приветствие", callback_data="admin:welcome")
     if is_main or perms.get("can_edit_link"):
-        kb.button(text="🔗 Выдача ссылки", callback_data="admin:link_mode")
+        kb.button(text="🔗 Ссылка", callback_data="admin:link_mode")
     if is_main or perms.get("can_manage_admins"):
         kb.button(text="👥 Админы", callback_data="admin:admins")
+
     kb.button(text="📥 Заявки", callback_data="admin:apps")
+
+    # Платные услуги (только для главного)
     if is_main:
         kb.button(text="💳 Платные услуги", callback_data="admin:paid_services")
+
     kb.adjust(2, 2, 1, 1)
     return kb.as_markup()
 
@@ -54,19 +66,21 @@ def paid_services_kb(child) -> InlineKeyboardMarkup:
         kb.button(text="🔒 Авто-статус недоступен", callback_data="ignore")
 
     kb.button(text="⬅️ Назад", callback_data="admin:menu")
-    kb.adjust(1)
+    kb.adjust(2, 1)
     return kb.as_markup()
 
 
-# --- ФАНДОМЫ И РАЗДЕЛЫ ---
+# ==========================================
+# УПРАВЛЕНИЕ ФАНДОМАМИ И РАЗДЕЛАМИ (Админ)
+# ==========================================
 def admin_fandoms_kb(fandoms: list) -> InlineKeyboardMarkup:
     kb = InlineKeyboardBuilder()
     kb.button(text="🌐 Без фандома", callback_data="admin:fandom:Без фандома")
     for f in fandoms:
         if f.name != "Без фандома":
             kb.button(text=f"🌐 {f.name}", callback_data=f"admin:fandom:{f.name}")
+
     kb.button(text="➕ Добавить фандом", callback_data="admin:fandom_add")
-    kb.button(text="⚙️ Управление", callback_data="admin:fandoms_manage")
     kb.button(text="⬅️ Назад", callback_data="admin:menu")
     kb.adjust(2, 1, 1)
     return kb.as_markup()
@@ -78,7 +92,7 @@ def admin_sections_kb(fandom_name: str, sections: list) -> InlineKeyboardMarkup:
         kb.button(text=f"📍 {s.name}", callback_data=f"admin:section:{s.name}")
     kb.button(text="➕ Создать раздел", callback_data=f"admin:section_add:{fandom_name}")
     kb.button(text="⬅️ Назад", callback_data="admin:roles")
-    kb.adjust(2, 1)
+    kb.adjust(2, 1, 1)
     return kb.as_markup()
 
 
@@ -88,14 +102,17 @@ def admin_roles_in_section_kb(section: str, roles: list) -> InlineKeyboardMarkup
         status = "🔴" if r.is_taken else "🟢"
         hidden = "👁" if r.is_hidden else ""
         kb.button(text=f"{status} {r.name} {hidden}", callback_data=f"admin:role_edit:{r.id}")
+
     kb.button(text="➕ Добавить роль", callback_data=f"admin:role_add:{section}")
     kb.button(text="➕ Массово", callback_data=f"admin:role_bulk:{section}")
-    kb.button(text="⬅️ Назад", callback_data=f"admin:fandom:Без фандома")  # Упрощение для возврата
+    kb.button(text="⬅️ Назад", callback_data="admin:roles")
     kb.adjust(2, 2, 1)
     return kb.as_markup()
 
 
-# --- ПОЛЬЗОВАТЕЛЬСКИЕ ФАНДОМЫ ---
+# ==========================================
+# ПОЛЬЗОВАТЕЛЬСКИЕ ФАНДОМЫ И РАЗДЕЛЫ
+# ==========================================
 def user_fandoms_kb(fandoms: list) -> InlineKeyboardMarkup:
     kb = InlineKeyboardBuilder()
     for f in fandoms:
@@ -123,7 +140,9 @@ def user_roles_in_section_kb(section: str, roles: list) -> InlineKeyboardMarkup:
     return kb.as_markup()
 
 
-# --- ЗАЯВКИ ---
+# ==========================================
+# ЗАЯВКИ И ПЕРЕПИСКА
+# ==========================================
 def application_kb(app_id: int, perms: dict) -> InlineKeyboardMarkup:
     kb = InlineKeyboardBuilder()
     if perms.get("can_accept", True):
@@ -132,7 +151,7 @@ def application_kb(app_id: int, perms: dict) -> InlineKeyboardMarkup:
         kb.button(text="❌ Отклонить", callback_data=f"child:decline:{app_id}")
     if perms.get("can_message_players", True):
         kb.button(text="💬 Написать", callback_data=f"admin:msg_player:{app_id}")
-    kb.adjust(2)
+    kb.adjust(2, 1)
     return kb.as_markup()
 
 
@@ -153,6 +172,9 @@ def accepted_cancel_kb(app_id: int) -> InlineKeyboardMarkup:
     return kb.as_markup()
 
 
+# ==========================================
+# АНКЕТА
+# ==========================================
 def question_added_kb() -> InlineKeyboardMarkup:
     kb = InlineKeyboardBuilder()
     kb.button(text="➕ Еще вопрос", callback_data="admin:q_add")
