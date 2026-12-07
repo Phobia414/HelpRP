@@ -1,5 +1,6 @@
 import logging
 import copy
+import asyncio
 from aiogram import Bot, Dispatcher
 from aiogram.client.default import DefaultBotProperties
 from aiogram.fsm.storage.memory import MemoryStorage
@@ -25,7 +26,7 @@ class BotManager:
 
             dp.message.middleware(ChildContextMiddleware())
             dp.callback_query.middleware(ChildContextMiddleware())
-            dp.chat_member.middleware(ChildContextMiddleware())  # ВАЖНО ДЛЯ АВТО-СТАТУСА
+            dp.chat_member.middleware(ChildContextMiddleware())
 
             dp.include_routers(
                 copy.deepcopy(child_admin_router),
@@ -44,18 +45,29 @@ class BotManager:
             bot = self.bots.pop(bot_id)
             self.dispatchers.pop(bot_id)
             try:
-                await bot.delete_webhook()
+                await bot.delete_webhook(drop_pending_updates=True)
                 await bot.session.close()
             except Exception:
                 pass
+
+    async def _process_update_bg(self, bot, dp, update):
+        """Фоновая обработка, чтобы не задерживать ответ Telegram"""
+        try:
+            await dp.feed_webhook_update(bot, update)
+        except Exception as e:
+            logging.error(f"Ошибка обработки вебхука: {e}")
 
     async def process_update(self, bot_id: int, request: Request):
         bot = self.bots.get(bot_id)
         dp = self.dispatchers.get(bot_id)
         if not bot or not dp: return {"status": "bot_not_running"}
+
         from aiogram.types import Update
-        update = Update(**await request.json())
-        await dp.feed_webhook_update(bot, update)
+        update_data = await request.json()
+        update = Update(**update_data)
+
+        # Мгновенно отвечаем "ok", а сообщение обрабатываем в фоне
+        asyncio.create_task(self._process_update_bg(bot, dp, update))
         return {"status": "ok"}
 
 
