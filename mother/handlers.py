@@ -1,5 +1,5 @@
 from aiogram import Router, F, Bot
-from aiogram.types import Message, CallbackQuery, LabeledPrice, PreCheckoutQuery
+from aiogram.types import Message, CallbackQuery, LabeledPrice
 from aiogram.fsm.context import FSMContext
 from aiogram.filters import CommandStart, Command
 from aiogram.utils.keyboard import InlineKeyboardBuilder
@@ -10,7 +10,7 @@ from database import async_session
 from models import ChildBot, BotAdmin, MotherConfig
 from keyboards import user_menu_kb, admin_menu_kb
 from bot_manager import bot_manager
-from config import WEBHOOK_BASE_URL, MOTHER_ADMIN_ID
+from config import WEBHOOK_BASE_URL
 from child.states import MotherStates
 
 router = Router()
@@ -30,10 +30,16 @@ async def get_config():
 @router.message(CommandStart())
 async def mother_start(message: Message, is_mother_admin: bool, state: FSMContext, command: CommandStart):
     await state.clear()
-    if command.args and command.args.startswith("pay_ad_"):
-        child_id = int(command.args.replace("pay_ad_", ""))
-        await send_ad_invoice(message.bot, message.chat.id, child_id, message.from_user.id)
-        return
+    if command.args:
+        if command.args.startswith("pay_ad_"):
+            child_id = int(command.args.replace("pay_ad_", ""))
+            await send_ad_invoice(message.bot, message.chat.id, child_id, message.from_user.id)
+            return
+        elif command.args.startswith("pay_auto_"):
+            child_id = int(command.args.replace("pay_auto_", ""))
+            await send_auto_invoice(message.bot, message.chat.id, child_id, message.from_user.id)
+            return
+
     text = "👋 <b>Привет!</b>\n\nЗдесь ты можешь подключить своего ролевого бота." if not is_mother_admin else "👋 <b>Привет, Админ!</b>\n\nДля управления платформой используй команду /admin"
     await message.answer(text, reply_markup=user_menu_kb())
 
@@ -66,6 +72,7 @@ async def mother_cancel(call: CallbackQuery, state: FSMContext, is_mother_admin:
     await mother_back(call, is_mother_admin, state)
 
 
+# --- ПОДКЛЮЧЕНИЕ И УПРАВЛЕНИЕ ---
 @router.callback_query(F.data == "mother:add_bot")
 async def add_bot_start(call: CallbackQuery, state: FSMContext):
     await call.message.edit_text("Пришли токен бота из @BotFather.\nФормат: `123456:AAH...`",
@@ -88,8 +95,7 @@ async def add_bot_token(message: Message, state: FSMContext):
 
     async with async_session() as session:
         existing = (await session.execute(select(ChildBot).where(ChildBot.bot_id == me.id))).scalar_one_or_none()
-        if existing:
-            return await message.answer("Этот бот уже подключён.")
+        if existing: return await message.answer("Этот бот уже подключён.")
 
         child = ChildBot(token=token, bot_id=me.id, username=me.username, title=me.full_name, is_active=True)
         session.add(child)
@@ -113,18 +119,16 @@ async def my_bots(call: CallbackQuery):
         bots = (await session.execute(
             select(ChildBot).join(BotAdmin).where(BotAdmin.user_id == call.from_user.id, BotAdmin.is_main == True)
         )).scalars().all()
-    if not bots:
-        return await call.message.edit_text("У вас пока нет подключенных ботов.", reply_markup=user_menu_kb())
+    if not bots: return await call.message.edit_text("У вас пока нет подключенных ботов.", reply_markup=user_menu_kb())
 
     kb = InlineKeyboardBuilder()
     text = "📋 <b>Ваши боты:</b>\n\n"
     for c in bots:
         status = "✅" if c.is_active else "❌"
-        ad = "Без рекламы" if c.ad_disabled else "С рекламой"
-        text += f"{status} @{c.username} ({ad})\n"
+        text += f"{status} @{c.username}\n"
         kb.button(text=f"⚙️ {c.username}", callback_data=f"mother:manage:{c.id}")
     kb.button(text="⬅️ Назад", callback_data="mother:back")
-    kb.adjust(1)
+    kb.adjust(2, 1)
     await call.message.edit_text(text, reply_markup=kb.as_markup())
     await call.answer()
 
@@ -134,8 +138,7 @@ async def all_bots(call: CallbackQuery, is_mother_admin: bool):
     if not is_mother_admin: return await call.answer("Нет прав", show_alert=True)
     async with async_session() as session:
         children = (await session.execute(select(ChildBot))).scalars().all()
-    if not children:
-        return await call.message.edit_text("Нет ботов на платформе.", reply_markup=admin_menu_kb())
+    if not children: return await call.message.edit_text("Нет ботов на платформе.", reply_markup=admin_menu_kb())
 
     kb = InlineKeyboardBuilder()
     text = "📋 <b>Все боты платформы:</b>\n\n"
@@ -144,7 +147,7 @@ async def all_bots(call: CallbackQuery, is_mother_admin: bool):
         text += f"{status} @{c.username}\n"
         kb.button(text=f"⚙️ {c.username}", callback_data=f"mother:manage:{c.id}")
     kb.button(text="⬅️ Назад", callback_data="mother:back")
-    kb.adjust(1)
+    kb.adjust(2, 1)
     await call.message.edit_text(text, reply_markup=kb.as_markup())
     await call.answer()
 
@@ -158,38 +161,44 @@ async def manage_bot(call: CallbackQuery, is_mother_admin: bool):
             select(BotAdmin).where(BotAdmin.bot_id == bot_db_id, BotAdmin.user_id == call.from_user.id,
                                    BotAdmin.is_main == True))).scalar_one_or_none()
 
-    if not is_mother_admin and not is_owner:
-        return await call.answer("У вас нет доступа к этому боту.", show_alert=True)
+    if not is_mother_admin and not is_owner: return await call.answer("У вас нет доступа к этому боту.",
+                                                                      show_alert=True)
 
     kb = InlineKeyboardBuilder()
     if is_mother_admin:
         if child.is_active:
-            kb.button(text="🛑 Отключить бота (Глобально)", callback_data=f"mother:off:{child.id}")
+            kb.button(text="🛑 Отключить", callback_data=f"mother:off:{child.id}")
         else:
-            kb.button(text="▶️ Включить бота", callback_data=f"mother:on:{child.id}")
-        ad_btn = "📢 Включить рекламу" if child.ad_disabled else "📢 Отключить рекламу"
-        kb.button(text=ad_btn, callback_data=f"mother:toggle_ad:{child.id}")
-    else:
-        if not child.ad_disabled:
-            kb.button(text="💳 Отключить рекламу (Stars)", callback_data=f"mother:pay_ad:{child.id}")
+            kb.button(text="▶️ Включить", callback_data=f"mother:on:{child.id}")
 
-    kb.button(text="🗑 Удалить бота", callback_data=f"mother:del:{child.id}")
+        ad_btn = "📢 Вкл. рекламу" if child.ad_disabled else "📢 Откл. рекламу"
+        kb.button(text=ad_btn, callback_data=f"mother:toggle_ad:{child.id}")
+
+        auto_btn = "🔒 Запретить авто-статус" if child.can_buy_auto_status else "🔓 Разрешить авто-статус"
+        kb.button(text=auto_btn, callback_data=f"mother:toggle_auto:{child.id}")
+
+    kb.button(text="🗑 Удалить", callback_data=f"mother:del:{child.id}")
     back_data = "mother:all_bots" if is_mother_admin else "mother:my_bots"
     kb.button(text="⬅️ Назад", callback_data=back_data)
-    kb.adjust(1)
+    kb.adjust(2, 2, 1)
 
     ad_status = "Отключена 💳" if child.ad_disabled else "Включена 📢"
-    await call.message.edit_text(
-        f"Бот: @{child.username}\nID: {child.bot_id}\nСтатус: {'Активен' if child.is_active else 'Отключен'}\nРеклама: {ad_status}",
-        reply_markup=kb.as_markup())
+    auto_status = "Включен 🤖" if child.auto_status_enabled else "Отключен"
+    await call.message.edit_text(f"Бот: @{child.username}\nРеклама: {ad_status}\nАвто-статус: {auto_status}",
+                                 reply_markup=kb.as_markup())
     await call.answer()
 
 
-@router.callback_query(F.data.startswith("mother:pay_ad:"))
-async def pay_ad(call: CallbackQuery):
+@router.callback_query(F.data.startswith("mother:toggle_auto:"))
+async def toggle_auto(call: CallbackQuery, is_mother_admin: bool):
+    if not is_mother_admin: return
     bot_db_id = int(call.data.split(":")[2])
-    await send_ad_invoice(call.bot, call.from_user.id, bot_db_id, call.from_user.id)
-    await call.answer()
+    async with async_session() as session:
+        child = (await session.execute(select(ChildBot).where(ChildBot.id == bot_db_id))).scalar_one()
+        child.can_buy_auto_status = not child.can_buy_auto_status
+        await session.commit()
+    await call.answer("Разрешение изменено", show_alert=True)
+    await manage_bot(call, is_mother_admin)
 
 
 @router.callback_query(F.data.startswith("mother:toggle_ad:"))
@@ -241,8 +250,7 @@ async def bot_del(call: CallbackQuery, is_mother_admin: bool):
         is_owner = (await session.execute(
             select(BotAdmin).where(BotAdmin.bot_id == bot_db_id, BotAdmin.user_id == call.from_user.id,
                                    BotAdmin.is_main == True))).scalar_one_or_none()
-        if not is_mother_admin and not is_owner:
-            return await call.answer("Нет прав", show_alert=True)
+        if not is_mother_admin and not is_owner: return await call.answer("Нет прав", show_alert=True)
 
         await bot_manager.remove_bot(child.bot_id)
         await session.execute(delete(BotAdmin).where(BotAdmin.bot_id == bot_db_id))
@@ -255,68 +263,50 @@ async def bot_del(call: CallbackQuery, is_mother_admin: bool):
         await my_bots(call)
 
 
+# --- ИНВОЙСЫ ---
 async def send_ad_invoice(bot: Bot, chat_id: int, child_id: int, user_id: int):
     cfg = await get_config()
     async with async_session() as session:
         child = (await session.execute(select(ChildBot).where(ChildBot.id == child_id))).scalar_one_or_none()
-        is_owner = (await session.execute(
-            select(BotAdmin).where(BotAdmin.bot_id == child_id, BotAdmin.user_id == user_id,
-                                   BotAdmin.is_main == True))).scalar_one_or_none()
-
-    if not child: return await bot.send_message(chat_id, "Бот не найден.")
-    if child.ad_disabled: return await bot.send_message(chat_id, "✅ Реклама уже отключена в этом боте.")
-    if not is_owner: return await bot.send_message(chat_id, "Вы не являетесь владельцем этого бота.")
-
-    await bot.send_invoice(
-        chat_id=chat_id,
-        title=f"Отключение рекламы @{child.username}",
-        description="Реклама платформы больше не будет показываться в вашем боте.",
-        payload=f"disable_ad:{child_id}",
-        provider_token="",
-        currency="XTR",
-        prices=[LabeledPrice(label="Отключение", amount=cfg.ad_price_stars)],
-    )
+    if not child or child.ad_disabled: return await bot.send_message(chat_id, "Реклама уже отключена.")
+    await bot.send_invoice(chat_id=chat_id, title=f"Отключение рекламы @{child.username}",
+                           description="Реклама больше не будет показываться.", payload=f"disable_ad:{child_id}",
+                           provider_token="", currency="XTR",
+                           prices=[LabeledPrice(label="Отключение", amount=cfg.ad_price_stars)])
 
 
-@router.pre_checkout_query()
-async def pre_checkout(query: PreCheckoutQuery):
-    await query.answer(ok=True)
+async def send_auto_invoice(bot: Bot, chat_id: int, child_id: int, user_id: int):
+    cfg = await get_config()
+    async with async_session() as session:
+        child = (await session.execute(select(ChildBot).where(ChildBot.id == child_id))).scalar_one_or_none()
+    if not child or child.auto_status_enabled: return await bot.send_message(chat_id, "Авто-статус уже включен.")
+    await bot.send_invoice(chat_id=chat_id, title=f"Авто-статус @{child.username}",
+                           description="Роли будут освобождаться при выходе игроков.",
+                           payload=f"enable_auto:{child_id}", provider_token="", currency="XTR",
+                           prices=[LabeledPrice(label="Авто-статус", amount=cfg.auto_status_price_stars)])
 
 
-@router.message(F.successful_payment)
-async def on_successful_payment(message: Message):
-    payload = message.successful_payment.invoice_payload
-    if payload.startswith("disable_ad:"):
-        child_id = int(payload.split(":")[1])
-        async with async_session() as session:
-            child = (await session.execute(select(ChildBot).where(ChildBot.id == child_id))).scalar_one()
-            child.ad_disabled = True
-            await session.commit()
-        await message.answer("✅ Оплата прошла успешно! Реклама отключена в вашем боте.")
-
-
-# --- НАСТРОЙКИ РЕКЛАМЫ ---
+# --- РЕКЛАМА ---
 @router.callback_query(F.data == "mother:ads")
 async def ads_menu(call: CallbackQuery, is_mother_admin: bool):
     if not is_mother_admin: return await call.answer("Нет прав", show_alert=True)
     cfg = await get_config()
     kb = InlineKeyboardBuilder()
     kb.button(text="✏️ Текст", callback_data="mother:ads_text")
-    kb.button(text="💰 Цена в Stars", callback_data="mother:ads_price")
+    kb.button(text="💰 Цена рекламы", callback_data="mother:ads_price")
+    kb.button(text="🤖 Цена авто-статуса", callback_data="mother:ads_price_auto")
 
-    # Кнопки точек показа
-    def btn(name, key, val):
-        icon = "✅" if val else "❌"
-        kb.button(text=f"{icon} {name}", callback_data=f"mother:ads_toggle:{key}")
+    def btn(name, key, val): kb.button(text=f"{'✅' if val else '❌'} {name}", callback_data=f"mother:ads_toggle:{key}")
 
-    btn("Показывать в /start", "start", cfg.ad_show_start)
-    btn("Показывать после анкеты", "survey", cfg.ad_show_survey)
-    btn("Показывать при принятии", "accept", cfg.ad_show_accept)
+    btn("Показ в /start", "start", cfg.ad_show_start)
+    btn("Показ после анкеты", "survey", cfg.ad_show_survey)
+    btn("Показ при принятии", "accept", cfg.ad_show_accept)
 
     kb.button(text="⬅️ Назад", callback_data="mother:back")
-    kb.adjust(1)
-    await call.message.edit_text(f"📢 <b>Реклама</b>\n\nТекст:\n{cfg.ad_text}\n\nЦена: {cfg.ad_price_stars} ⭐",
-                                 reply_markup=kb.as_markup())
+    kb.adjust(2, 1, 2, 1)
+    await call.message.edit_text(
+        f"📢 <b>Реклама и Цены</b>\n\nТекст:\n{cfg.ad_text}\n\nРеклама: {cfg.ad_price_stars} ⭐\nАвто-статус: {cfg.auto_status_price_stars} ⭐",
+        reply_markup=kb.as_markup())
     await call.answer()
 
 
@@ -359,7 +349,7 @@ async def save_ad_text(message: Message, state: FSMContext, is_mother_admin: boo
 async def ads_price(call: CallbackQuery, state: FSMContext, is_mother_admin: bool):
     if not is_mother_admin: return
     await state.set_state(MotherStates.waiting_ad_price)
-    await call.message.edit_text("Введи цену в Stars (число):", reply_markup=get_cancel_kb("mother:ads"))
+    await call.message.edit_text("Введи цену рекламы в Stars:", reply_markup=get_cancel_kb("mother:ads"))
     await call.answer()
 
 
@@ -371,9 +361,29 @@ async def save_ad_price(message: Message, state: FSMContext, is_mother_admin: bo
         cfg.ad_price_stars = int(message.text)
         await session.commit()
     await state.clear()
-    await message.answer(f"✅ Цена обновлена: {message.text} ⭐")
+    await message.answer(f"✅ Цена рекламы обновлена: {message.text} ⭐")
 
 
+@router.callback_query(F.data == "mother:ads_price_auto")
+async def ads_price_auto(call: CallbackQuery, state: FSMContext, is_mother_admin: bool):
+    if not is_mother_admin: return
+    await state.set_state(MotherStates.waiting_auto_price)
+    await call.message.edit_text("Введи цену авто-статуса в Stars:", reply_markup=get_cancel_kb("mother:ads"))
+    await call.answer()
+
+
+@router.message(MotherStates.waiting_auto_price)
+async def save_auto_price(message: Message, state: FSMContext, is_mother_admin: bool):
+    if not is_mother_admin or not message.text.isdigit(): return
+    async with async_session() as session:
+        cfg = (await session.execute(select(MotherConfig).where(MotherConfig.id == 1))).scalar_one()
+        cfg.auto_status_price_stars = int(message.text)
+        await session.commit()
+    await state.clear()
+    await message.answer(f"✅ Цена авто-статуса обновлена: {message.text} ⭐")
+
+
+# --- РАССЫЛКА ---
 @router.callback_query(F.data == "mother:broadcast")
 async def broadcast_start(call: CallbackQuery, state: FSMContext, is_mother_admin: bool):
     if not is_mother_admin: return
@@ -401,3 +411,8 @@ async def do_broadcast(message: Message, state: FSMContext, is_mother_admin: boo
 
     await message.answer(f"✅ Рассылка завершена.\nУспешно: {success}\nОшибок: {fail}")
     await message.answer("👑 <b>Панель управления платформой</b>", reply_markup=admin_menu_kb())
+
+
+@router.callback_query()
+async def fallback_mother_callback(call: CallbackQuery):
+    await call.answer("⚠️ Эта кнопка устарела. Пожалуйста, отправь /start заново.", show_alert=True)

@@ -17,6 +17,7 @@ class AdminStates(StatesGroup):
     waiting_survey_template = State()
     waiting_question_text = State()
     waiting_admin_id = State()
+    waiting_fandom_name = State()
 
     # Новые состояния
     waiting_section_rename = State()
@@ -29,3 +30,4 @@ class MotherStates(StatesGroup):
     waiting_ad_text = State()
     waiting_ad_price = State()
     waiting_broadcast = State()
+    waiting_auto_price = State()

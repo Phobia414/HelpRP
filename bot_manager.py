@@ -7,7 +7,7 @@ from fastapi import Request
 from middlewares import ChildContextMiddleware
 from child.handlers import router as child_user_router
 from child.admin_handlers import router as child_admin_router
-from child.fallback import router as child_fallback_router  # <--- ИМПОРТ ЛОВУШКИ
+from child.fallback import router as child_fallback_router
 
 
 class BotManager:
@@ -22,14 +22,15 @@ class BotManager:
         try:
             bot = Bot(token=token, default=DefaultBotProperties(parse_mode="HTML"))
             dp = Dispatcher(storage=MemoryStorage())
+
             dp.message.middleware(ChildContextMiddleware())
             dp.callback_query.middleware(ChildContextMiddleware())
+            dp.chat_member.middleware(ChildContextMiddleware())  # ВАЖНО ДЛЯ АВТО-СТАТУСА
 
-            # ВАЖНО: Ловушка (fallback) должна быть строго ПОСЛЕДНЕЙ
             dp.include_routers(
                 copy.deepcopy(child_admin_router),
                 copy.deepcopy(child_user_router),
-                copy.deepcopy(child_fallback_router)  # <--- ДОБАВЛЕНО СЮДА
+                copy.deepcopy(child_fallback_router)
             )
 
             self.bots[bot_id] = bot
@@ -47,7 +48,6 @@ class BotManager:
                 await bot.session.close()
             except Exception:
                 pass
-            logging.info(f"Бот {bot_id} удален из менеджера.")
 
     async def process_update(self, bot_id: int, request: Request):
         bot = self.bots.get(bot_id)

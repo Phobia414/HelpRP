@@ -8,8 +8,8 @@ class MotherConfig(Base):
     id = Column(Integer, primary_key=True, default=1)
     ad_text = Column(Text, default="📢 Создай своего ролевого бота за 5 минут — @your_platform_bot")
     ad_price_stars = Column(Integer, default=100)
+    auto_status_price_stars = Column(Integer, default=25)  # НОВОЕ
 
-    # НОВЫЕ НАСТРОЙКИ: Где показывать рекламу
     ad_show_start = Column(Boolean, default=True)
     ad_show_survey = Column(Boolean, default=True)
     ad_show_accept = Column(Boolean, default=True)
@@ -27,10 +27,15 @@ class ChildBot(Base):
     survey_template = Column(Text, nullable=True)
     link_mode = Column(String(16), default="manual")
     link_url = Column(String(512), nullable=True)
+
     ad_disabled = Column(Boolean, default=False)
+    auto_status_enabled = Column(Boolean, default=False)  # Куплен ли авто-статус
+    can_buy_auto_status = Column(Boolean, default=True)  # Разрешение от главного админа
+
     is_active = Column(Boolean, default=True)
     created_at = Column(DateTime, default=func.now())
 
+    fandoms = relationship("ChildFandom", back_populates="bot", cascade="all, delete-orphan")
     regions = relationship("ChildRegion", back_populates="bot", cascade="all, delete-orphan")
     roles = relationship("Role", back_populates="bot", cascade="all, delete-orphan")
     questions = relationship("SurveyQuestion", back_populates="bot", cascade="all, delete-orphan")
@@ -38,10 +43,19 @@ class ChildBot(Base):
     applications = relationship("Application", back_populates="bot", cascade="all, delete-orphan")
 
 
+class ChildFandom(Base):
+    __tablename__ = "child_fandoms"
+    id = Column(Integer, primary_key=True)
+    bot_id = Column(Integer, ForeignKey("child_bots.id", ondelete="CASCADE"), nullable=False)
+    name = Column(String(64), nullable=False)
+    bot = relationship("ChildBot", back_populates="fandoms")
+
+
 class ChildRegion(Base):
     __tablename__ = "child_regions"
     id = Column(Integer, primary_key=True)
     bot_id = Column(Integer, ForeignKey("child_bots.id", ondelete="CASCADE"), nullable=False)
+    fandom_name = Column(String(64), default="Без фандома")  # К какому фандому относится
     name = Column(String(64), nullable=False)
     bot = relationship("ChildBot", back_populates="regions")
 
@@ -94,7 +108,7 @@ class Application(Base):
     player_id = Column(BigInteger, nullable=False)
     player_username = Column(String(64), nullable=True)
     role_id = Column(Integer, ForeignKey("roles.id", ondelete="SET NULL"), nullable=True)
-    role_name = Column(String(128))
+    role_name = Column(String(128), nullable=True)
     status = Column(String(16), default="pending")
     survey_data = Column(Text, nullable=True)
     decline_reason = Column(String(256), nullable=True)
