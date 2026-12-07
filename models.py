@@ -8,8 +8,7 @@ class MotherConfig(Base):
     id = Column(Integer, primary_key=True, default=1)
     ad_text = Column(Text, default="📢 Создай своего ролевого бота за 5 минут — @your_platform_bot")
     ad_price_stars = Column(Integer, default=100)
-    auto_status_price_stars = Column(Integer, default=25)  # НОВОЕ
-
+    auto_status_price_stars = Column(Integer, default=25)
     ad_show_start = Column(Boolean, default=True)
     ad_show_survey = Column(Boolean, default=True)
     ad_show_accept = Column(Boolean, default=True)
@@ -29,8 +28,10 @@ class ChildBot(Base):
     link_url = Column(String(512), nullable=True)
 
     ad_disabled = Column(Boolean, default=False)
-    auto_status_enabled = Column(Boolean, default=False)  # Куплен ли авто-статус
-    can_buy_auto_status = Column(Boolean, default=True)  # Разрешение от главного админа
+    auto_status_enabled = Column(Boolean, default=False)
+    can_buy_auto_status = Column(Boolean, default=True)
+
+    show_direct_survey_btn = Column(Boolean, default=False)  # НОВОЕ ПОЛЕ
 
     is_active = Column(Boolean, default=True)
     created_at = Column(DateTime, default=func.now())
@@ -55,7 +56,7 @@ class ChildRegion(Base):
     __tablename__ = "child_regions"
     id = Column(Integer, primary_key=True)
     bot_id = Column(Integer, ForeignKey("child_bots.id", ondelete="CASCADE"), nullable=False)
-    fandom_name = Column(String(64), default="Без фандома")  # К какому фандому относится
+    fandom_name = Column(String(64), default="Без фандома")
     name = Column(String(64), nullable=False)
     bot = relationship("ChildBot", back_populates="regions")
 

@@ -18,6 +18,7 @@ class AdminStates(StatesGroup):
     waiting_question_text = State()
     waiting_admin_id = State()
     waiting_fandom_name = State()
+    waiting_fandom_rename = State()
 
     # Новые состояния
     waiting_section_rename = State()
