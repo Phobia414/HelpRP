@@ -49,7 +49,6 @@ async def child_start(message: Message, child, state: FSMContext):
         fandoms = (await session.execute(select(ChildFandom).where(ChildFandom.bot_id == child.id))).scalars().all()
 
     if fandoms:
-        # ТЕПЕРЬ ПАРАМЕТР ПЕРЕДАЕТСЯ
         await message.answer("Выбери фандом:",
                              reply_markup=user_fandoms_kb([f.name for f in fandoms], child.show_direct_survey_btn))
         return
@@ -298,7 +297,6 @@ async def submit_application(call: CallbackQuery, state: FSMContext, child):
     await call.answer("Отправлено")
 
 
-# --- АВТО-СТАТУС (ВЫХОД ИЗ ЧАТА) ---
 @router.chat_member(ChatMemberUpdatedFilter(member_status_changed=IS_MEMBER >> IS_NOT_MEMBER))
 async def on_user_leave(event: ChatMemberUpdated, child):
     if not child.auto_status_enabled: return
