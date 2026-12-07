@@ -165,7 +165,6 @@ async def rename_fandom_save(message: Message, state: FSMContext, child):
         if fandom:
             old_name = fandom.name
             fandom.name = new_name
-            # Обновляем название фандома у всех разделов
             await session.execute(
                 update(ChildRegion).where(ChildRegion.bot_id == child.id, ChildRegion.fandom_name == old_name).values(
                     fandom_name=new_name))
@@ -185,7 +184,6 @@ async def del_fandom(call: CallbackQuery, child):
         fandom = (await session.execute(select(ChildFandom).where(ChildFandom.id == fandom_id))).scalar_one_or_none()
         if fandom:
             old_name = fandom.name
-            # Переносим разделы в "Без фандома"
             await session.execute(
                 update(ChildRegion).where(ChildRegion.bot_id == child.id, ChildRegion.fandom_name == old_name).values(
                     fandom_name="Без фандома"))
@@ -197,7 +195,6 @@ async def del_fandom(call: CallbackQuery, child):
     await safe_edit(call, "⚙️ Выбери фандом:", admin_manage_fandoms_kb(fandoms))
 
 
-# --- РАЗДЕЛЫ И РОЛИ ---
 @router.callback_query(F.data == "admin:fandom_add")
 async def add_fandom_start(call: CallbackQuery, state: FSMContext):
     await state.set_state(AdminStates.waiting_fandom_name)
@@ -368,11 +365,13 @@ async def del_role(call: CallbackQuery, child, bot_admin):
     await safe_edit(call, f"🎭 Роли в разделе <b>{section}</b>:", admin_roles_in_section_kb(section, roles))
 
 
-# --- АНКЕТА ---
+# --- АНКЕТА (ИСПРАВЛЕНО) ---
 @router.callback_query(F.data == "admin:survey")
 async def survey_menu(call: CallbackQuery, child, bot_admin):
-    if not (bot_admin.is_main or perms(bot_admin).get("can_edit_survey")): return await call.answer("Нет прав",
-                                                                                                    show_alert=True)
+    # Проверка прав теперь безопасна
+    if not bot_admin or not (bot_admin.is_main or perms(bot_admin).get("can_edit_survey")):
+        return await call.answer("Нет прав", show_alert=True)
+
     kb = InlineKeyboardBuilder()
     kb.button(text="📝 Шаблон", callback_data="admin:survey_template")
     kb.button(text="❓ Вопросы", callback_data="admin:survey_questions")
@@ -386,21 +385,23 @@ async def survey_menu(call: CallbackQuery, child, bot_admin):
 
     desc = (
         "\n\n💡 <i>Кнопка 'Заполнить анкету' позволяет пользователям отправить заявку, "
-        "даже если они не выбрали роль (например, если вы забыли их добавить).</i>"
+        "даже если они не выбрали роль.</i>"
     )
     await safe_edit(call, f"📝 <b>Настройка анкеты</b>\nРежим: <b>{mode_name}</b>\n{desc}", kb.as_markup())
     await call.answer()
 
 
 @router.callback_query(F.data == "admin:toggle_direct_survey")
-async def toggle_direct_survey(call: CallbackQuery, child):
+async def toggle_direct_survey(call: CallbackQuery, child, bot_admin):
     async with async_session() as session:
         bot = (await session.execute(select(ChildBot).where(ChildBot.id == child.id))).scalar_one()
         bot.show_direct_survey_btn = not bot.show_direct_survey_btn
         await session.commit()
         child = bot
+
     await call.answer("Настройка изменена", show_alert=True)
-    await survey_menu(call, child, None)
+    # ТЕПЕРЬ ПЕРЕДАЕМ ПРАВИЛЬНЫЙ bot_admin
+    await survey_menu(call, child, bot_admin)
 
 
 @router.callback_query(F.data == "admin:survey_template")
@@ -456,7 +457,7 @@ async def save_question(message: Message, state: FSMContext, child):
     await message.answer("✅ Вопрос добавлен! Что дальше?", reply_markup=question_added_kb())
 
 
-# --- ОСТАЛЬНЫЕ НАСТРОЙКИ (ПРИВЕТСТВИЕ, ССЫЛКА, АДМИНЫ) ---
+# --- ОСТАЛЬНЫЕ НАСТРОЙКИ ---
 @router.callback_query(F.data == "admin:welcome")
 async def welcome_menu(call: CallbackQuery, bot_admin, state: FSMContext):
     await state.set_state(AdminStates.waiting_welcome_text)
@@ -596,7 +597,7 @@ async def del_admin(call: CallbackQuery):
     await admins_menu(call, None, None)
 
 
-# --- ЗАЯВКИ И СВЯЗЬ С ИГРОКОМ ---
+# --- ЗАЯВКИ ---
 @router.callback_query(F.data == "admin:apps")
 async def list_apps(call: CallbackQuery, child, bot_admin):
     async with async_session() as session:
