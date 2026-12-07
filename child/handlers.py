@@ -49,7 +49,7 @@ async def child_start(message: Message, child, state: FSMContext):
         fandoms = (await session.execute(select(ChildFandom).where(ChildFandom.bot_id == child.id))).scalars().all()
 
     if fandoms:
-        # ТУТ ПЕРЕДАЕТСЯ child.show_direct_survey_btn
+        # ТЕПЕРЬ ПАРАМЕТР ПЕРЕДАЕТСЯ
         await message.answer("Выбери фандом:",
                              reply_markup=user_fandoms_kb([f.name for f in fandoms], child.show_direct_survey_btn))
         return
@@ -113,7 +113,6 @@ async def back_to_menu(call: CallbackQuery, state: FSMContext, child):
             await session.execute(select(Role).where(Role.bot_id == child.id, Role.is_hidden == False))).scalars().all()
 
     if fandoms:
-        # ТУТ ПЕРЕДАЕТСЯ child.show_direct_survey_btn
         await safe_edit(call, "Выбери фандом:",
                         user_fandoms_kb([f.name for f in fandoms], child.show_direct_survey_btn))
     else:
@@ -135,11 +134,9 @@ async def show_fandom_sections(call: CallbackQuery, child):
         if not roles:
             return await safe_edit(call, f"В фандоме <b>{fandom}</b> пока нет ролей.",
                                    user_sections_kb(fandom, [], child.show_direct_survey_btn))
-        # ТУТ ПЕРЕДАЕТСЯ child.show_direct_survey_btn
         await safe_edit(call, f"📍 Роли в фандоме <b>{fandom}</b>:",
                         user_roles_in_section_kb("Без раздела", roles, child.show_direct_survey_btn))
     else:
-        # ТУТ ПЕРЕДАЕТСЯ child.show_direct_survey_btn
         await safe_edit(call, f"📍 Разделы в фандоме <b>{fandom}</b>:",
                         user_sections_kb(fandom, [s.name for s in sections], child.show_direct_survey_btn))
     await call.answer()
@@ -157,7 +154,6 @@ async def show_section_roles(call: CallbackQuery, child):
         kb = InlineKeyboardBuilder().button(text="⬅️ Назад", callback_data="child:back_to_menu").as_markup()
         return await safe_edit(call, f"В разделе <b>{section}</b> пока нет ролей.", kb)
 
-    # ТУТ ПЕРЕДАЕТСЯ child.show_direct_survey_btn
     await safe_edit(call, f"📍 Роли в разделе <b>{section}</b>:",
                     user_roles_in_section_kb(section, roles, child.show_direct_survey_btn))
     await call.answer()
