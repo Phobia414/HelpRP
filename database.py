@@ -4,7 +4,7 @@ from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker, Asyn
 from sqlalchemy.orm import DeclarativeBase
 from config import DATABASE_URL
 
-# Автоматически создаем папку для базы данных, если её нет
+# Настройка папки
 if DATABASE_URL.startswith("sqlite+aiosqlite:///"):
     db_path = DATABASE_URL.replace("sqlite+aiosqlite:///", "")
     db_dir = os.path.dirname(db_path)
@@ -18,13 +18,15 @@ class Base(DeclarativeBase):
     pass
 
 async def init_db():
-    logging.info("Начинаю создание таблиц базы данных...")
+    logging.info("=== [DB] НАЧАЛО СОЗДАНИЯ ТАБЛИЦ ===")
     try:
         async with engine.begin() as conn:
+            # Создаем все таблицы
             await conn.run_sync(Base.metadata.create_all)
-        logging.info("Таблицы базы данных успешно созданы/проверены!")
+        logging.info("=== [DB] ТАБЛИЦЫ УСПЕШНО СОЗДАНЫ ===")
     except Exception as e:
-        logging.error(f"ОШИБКА при создании таблиц: {e}")
+        logging.error(f"=== [DB] ОШИБКА: {e} ===")
+        raise e # Пробрасываем ошибку, чтобы хостинг видел её
 
 async def get_session() -> AsyncSession:
     async with async_session() as session:

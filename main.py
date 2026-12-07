@@ -21,23 +21,29 @@ logging.basicConfig(level=logging.INFO)
 
 
 async def start_mother_bot():
-    mother_bot = Bot(token=MOTHER_BOT_TOKEN, default=DefaultBotProperties(parse_mode="HTML"))
-    mother_dp = Dispatcher(storage=MemoryStorage())
-    mother_dp.message.middleware(MotherAdminMiddleware())
-    mother_dp.callback_query.middleware(MotherAdminMiddleware())
-    mother_dp.include_routers(mother_router)
+    try:
+        mother_bot = Bot(token=MOTHER_BOT_TOKEN, default=DefaultBotProperties(parse_mode="HTML"))
+        mother_dp = Dispatcher(storage=MemoryStorage())
+        mother_dp.message.middleware(MotherAdminMiddleware())
+        mother_dp.callback_query.middleware(MotherAdminMiddleware())
+        mother_dp.include_routers(mother_router)
 
-    # Удаляем вебхук материнского бота на всякий случай, если стоял
-    await mother_bot.delete_webhook(drop_pending_updates=True)
-    await mother_dp.start_polling(mother_bot)
+        # Сносим вебхуки при старте, чтобы избежать конфликтов
+        await mother_bot.delete_webhook(drop_pending_updates=True)
+        logging.info("=== МАТЕРИНСКИЙ БОТ ЗАПУЩЕН ===")
+        await mother_dp.start_polling(mother_bot)
+    except Exception as e:
+        logging.critical(f"!!! ОШИБКА МАТЕРИНСКОГО БОТА: {e}")
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # 1. СНАЧАЛА создаем таблицы
+    logging.info("=== ЗАПУСК ПРИЛОЖЕНИЯ ===")
+
+    # 1. СНАЧАЛА ЖДЕМ СОЗДАНИЯ БАЗЫ (строго синхронно)
     await init_db()
 
-    # 2. Потом запускаем дочерних ботов
+    # 2. Запускаем дочерних ботов
     async def setup_child_bot(child):
         try:
             await bot_manager.add_bot(child.token, child.bot_id)
@@ -46,23 +52,34 @@ async def lifespan(app: FastAPI):
                     f"{WEBHOOK_BASE_URL}/webhook/{child.bot_id}",
                     drop_pending_updates=True
                 )
+            logging.info(f"=== ДОЧЕРНИЙ БОТ {child.bot_id} ЗАПУЩЕН ===")
         except Exception as e:
-            logging.error(f"Ошибка запуска бота {child.bot_id}: {e}")
+            logging.error(f"Ошибка запуска дочернего бота {child.bot_id}: {e}")
 
-    async with async_session() as session:
-        children = (await session.execute(select(ChildBot).where(ChildBot.is_active == True))).scalars().all()
-        if children:
-            await asyncio.gather(*(setup_child_bot(child) for child in children))
+    try:
+        async with async_session() as session:
+            children = (await session.execute(select(ChildBot).where(ChildBot.is_active == True))).scalars().all()
+            if children:
+                await asyncio.gather(*(setup_child_bot(child) for child in children))
+    except Exception as e:
+        logging.error(f"Ошибка при загрузке дочерних ботов: {e}")
 
-    # 3. Запускаем материнского бота
+    # 3. Запускаем материнского бота в фоне
     asyncio.create_task(start_mother_bot())
 
+    logging.info("=== СЕРВЕР ГОТОВ К РАБОТЕ ===")
     yield
 
     for bot in bot_manager.bots.values():
         await bot.session.close()
 
+
 app = FastAPI(lifespan=lifespan)
+
+
+@app.get("/")
+async def healthcheck():
+    return {"status": "ok"}
 
 
 @app.post("/webhook/{bot_id}")
