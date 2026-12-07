@@ -1,4 +1,5 @@
 import os
+import logging
 from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker, AsyncSession
 from sqlalchemy.orm import DeclarativeBase
 from config import DATABASE_URL
@@ -17,8 +18,13 @@ class Base(DeclarativeBase):
     pass
 
 async def init_db():
-    async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
+    logging.info("Начинаю создание таблиц базы данных...")
+    try:
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+        logging.info("Таблицы базы данных успешно созданы/проверены!")
+    except Exception as e:
+        logging.error(f"ОШИБКА при создании таблиц: {e}")
 
 async def get_session() -> AsyncSession:
     async with async_session() as session:

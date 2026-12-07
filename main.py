@@ -34,9 +34,10 @@ async def start_mother_bot():
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    # 1. СНАЧАЛА создаем таблицы
     await init_db()
 
-    # Асинхронная функция для настройки одного бота
+    # 2. Потом запускаем дочерних ботов
     async def setup_child_bot(child):
         try:
             await bot_manager.add_bot(child.token, child.bot_id)
@@ -50,19 +51,16 @@ async def lifespan(app: FastAPI):
 
     async with async_session() as session:
         children = (await session.execute(select(ChildBot).where(ChildBot.is_active == True))).scalars().all()
-
-        # Запускаем всех ботов ПАРАЛЛЕЛЬНО для мгновенного старта
         if children:
             await asyncio.gather(*(setup_child_bot(child) for child in children))
 
-    # Запускаем материнского бота в фоне
+    # 3. Запускаем материнского бота
     asyncio.create_task(start_mother_bot())
 
     yield
 
     for bot in bot_manager.bots.values():
         await bot.session.close()
-
 
 app = FastAPI(lifespan=lifespan)
 
