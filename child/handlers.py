@@ -48,13 +48,24 @@ async def child_start(message: Message, child, state: FSMContext):
             await session.execute(select(SurveyQuestion).where(SurveyQuestion.bot_id == child.id))).scalars().all()
         fandoms = (await session.execute(select(ChildFandom).where(ChildFandom.bot_id == child.id))).scalars().all()
 
-    # ЛОГИКА ЕСЛИ НЕТ РОЛЕЙ
+    # 1. Если есть фандомы, ВСЕГДА показываем их первыми
+    if fandoms:
+        await message.answer("Выбери фандом:", reply_markup=user_fandoms_kb([f.name for f in fandoms]))
+        return
+
+    # 2. Если фандомов нет и ролей нет - проверяем анкету
     if not roles:
-        if questions:
-            await state.update_data(role_id=None, role_name="Без роли", questions=[q.id for q in questions], q_index=0,
-                                    answers={})
-            await state.set_state(SurveyStates.waiting_for_question_answer)
-            await message.answer(f"Вопрос 1/{len(questions)}: {questions[0].text}")
+        has_survey = bool(questions) or (child.survey_mode == "template" and child.survey_template)
+        if has_survey:
+            if child.survey_mode == "template":
+                await state.set_state(SurveyStates.waiting_for_template_survey)
+                template = child.survey_template or "Имя:\nОпыт:\nО себе:"
+                await message.answer(f"Заполни анкету по шаблону и отправь одним сообщением:\n\n{template}")
+            else:
+                await state.update_data(role_id=None, role_name="Без роли", questions=[q.id for q in questions],
+                                        q_index=0, answers={})
+                await state.set_state(SurveyStates.waiting_for_question_answer)
+                await message.answer(f"Вопрос 1/{len(questions)}: {questions[0].text}")
         elif child.link_url:
             from aiogram.utils.keyboard import InlineKeyboardBuilder
             kb = InlineKeyboardBuilder().button(text="🚀 Перейти", url=child.link_url).as_markup()
@@ -63,15 +74,12 @@ async def child_start(message: Message, child, state: FSMContext):
             await message.answer("Пока нет доступных ролей или анкет.")
         return
 
-    # ЛОГИКА С ФАНДОМАМИ
-    if fandoms:
-        await message.answer("Выбери фандом:", reply_markup=user_fandoms_kb([f.name for f in fandoms]))
+    # 3. Если роли есть, а фандомов нет - показываем разделы или роли
+    regions = sorted(list(set(r.region for r in roles)))
+    if len(regions) > 1 or regions[0] != "Без раздела":
+        await message.answer("Выбери раздел:", reply_markup=user_sections_kb("Без фандома", regions))
     else:
-        regions = sorted(list(set(r.region for r in roles)))
-        if len(regions) > 1 or regions[0] != "Без раздела":
-            await message.answer("Выбери раздел:", reply_markup=user_sections_kb("Без фандома", regions))
-        else:
-            await message.answer("Выбери роль:", reply_markup=user_roles_in_section_kb("Без раздела", roles))
+        await message.answer("Выбери роль:", user_roles_in_section_kb("Без раздела", roles))
 
 
 @router.callback_query(F.data == "child:back_to_menu")
@@ -79,11 +87,12 @@ async def back_to_menu(call: CallbackQuery, state: FSMContext, child):
     await state.clear()
     async with async_session() as session:
         fandoms = (await session.execute(select(ChildFandom).where(ChildFandom.bot_id == child.id))).scalars().all()
+        roles = (
+            await session.execute(select(Role).where(Role.bot_id == child.id, Role.is_hidden == False))).scalars().all()
+
     if fandoms:
         await safe_edit(call, "Выбери фандом:", user_fandoms_kb([f.name for f in fandoms]))
     else:
-        roles = (
-            await session.execute(select(Role).where(Role.bot_id == child.id, Role.is_hidden == False))).scalars().all()
         regions = sorted(list(set(r.region for r in roles)))
         await safe_edit(call, "Выбери раздел:", user_sections_kb("Без фандома", regions))
     await call.answer()
@@ -95,10 +104,13 @@ async def show_fandom_sections(call: CallbackQuery, child):
     async with async_session() as session:
         sections = (await session.execute(select(ChildRegion).where(ChildRegion.bot_id == child.id,
                                                                     ChildRegion.fandom_name == fandom))).scalars().all()
+
     if not sections:
-        # Если разделов нет, сразу показываем роли из этого фандома
+        # Если разделов в фандоме нет, возможно, роли лежат прямо в "Без раздела"
         roles = (await session.execute(select(Role).where(Role.bot_id == child.id, Role.region == "Без раздела",
                                                           Role.is_hidden == False))).scalars().all()
+        if not roles:
+            return await safe_edit(call, f"В фандоме <b>{fandom}</b> пока нет ролей.", user_sections_kb(fandom, []))
         await safe_edit(call, f"📍 Роли в фандоме <b>{fandom}</b>:", user_roles_in_section_kb("Без раздела", roles))
     else:
         await safe_edit(call, f"📍 Разделы в фандоме <b>{fandom}</b>:",
@@ -112,6 +124,12 @@ async def show_section_roles(call: CallbackQuery, child):
     async with async_session() as session:
         roles = (await session.execute(select(Role).where(Role.bot_id == child.id, Role.region == section,
                                                           Role.is_hidden == False))).scalars().all()
+
+    if not roles:
+        from aiogram.utils.keyboard import InlineKeyboardBuilder
+        kb = InlineKeyboardBuilder().button(text="⬅️ Назад", callback_data="child:back_to_menu").as_markup()
+        return await safe_edit(call, f"В разделе <b>{section}</b> пока нет ролей.", kb)
+
     await safe_edit(call, f"📍 Роли в разделе <b>{section}</b>:", user_roles_in_section_kb(section, roles))
     await call.answer()
 
@@ -258,8 +276,7 @@ async def submit_application(call: CallbackQuery, state: FSMContext, child):
 # --- АВТО-СТАТУС (ВЫХОД ИЗ ЧАТА) ---
 @router.chat_member(ChatMemberUpdatedFilter(member_status_changed=IS_MEMBER >> IS_NOT_MEMBER))
 async def on_user_leave(event: ChatMemberUpdated, child):
-    if not child.auto_status_enabled:
-        return
+    if not child.auto_status_enabled: return
 
     user_id = event.old_chat_member.user.id
     async with async_session() as session:
