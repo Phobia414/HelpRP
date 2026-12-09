@@ -107,8 +107,12 @@ def admin_fandom_edit_kb(fandom_id: int) -> InlineKeyboardMarkup:
 
 def admin_sections_kb(fandom_name: str, sections: list) -> InlineKeyboardMarkup:
     kb = InlineKeyboardBuilder()
+    # ДОБАВЛЕНА КНОПКА "БЕЗ РАЗДЕЛА" (чтобы можно было добавлять роли туда)
+    kb.button(text="📍 Без раздела", callback_data="admin:section:Без раздела")
     for s in sections:
-        kb.button(text=f"📍 {s.name}", callback_data=f"admin:section:{s.name}")
+        if s.name != "Без раздела":
+            kb.button(text=f"📍 {s.name}", callback_data=f"admin:section:{s.name}")
+
     kb.button(text="➕ Создать раздел", callback_data=f"admin:section_add:{fandom_name}")
     kb.button(text="⬅️ Назад", callback_data="admin:roles")
     kb.adjust(2)
@@ -137,8 +141,11 @@ def user_fandoms_kb(fandoms: list, show_direct_btn: bool = False) -> InlineKeybo
     kb = InlineKeyboardBuilder()
     for f in fandoms:
         kb.button(text=f"🌐 {f}", callback_data=f"child:user_fandom:{f}")
+
+    kb.button(text="🔥 Все роли (Списком)", callback_data="child:all_roles")
+
     if show_direct_btn:
-        kb.button(text="📝 Заполнить анкету сразу", callback_data="child:direct_survey")
+        kb.button(text="📝 Заполнить анкету", callback_data="child:direct_survey")
     kb.adjust(2)
     return kb.as_markup()
 
@@ -147,8 +154,11 @@ def user_sections_kb(fandom: str, sections: list, show_direct_btn: bool = False)
     kb = InlineKeyboardBuilder()
     for s in sections:
         kb.button(text=f"📍 {s}", callback_data=f"child:user_section:{s}")
+
+    kb.button(text="🔥 Все роли (Списком)", callback_data="child:all_roles")
+
     if show_direct_btn:
-        kb.button(text="📝 Заполнить анкету сразу", callback_data="child:direct_survey")
+        kb.button(text="📝 Заполнить анкету", callback_data="child:direct_survey")
     kb.button(text="⬅️ Назад", callback_data="child:back_to_menu")
     kb.adjust(2)
     return kb.as_markup()
@@ -160,7 +170,7 @@ def user_roles_in_section_kb(section: str, roles: list, show_direct_btn: bool = 
         suffix = " (занята)" if role.is_taken else ""
         kb.button(text=f"{role.name}{suffix}", callback_data=f"child:select_role:{role.id}")
     if show_direct_btn:
-        kb.button(text="📝 Заполнить анкету сразу", callback_data="child:direct_survey")
+        kb.button(text="📝 Заполнить анкету", callback_data="child:direct_survey")
     kb.button(text="⬅️ Назад", callback_data="child:back_to_menu")
     kb.adjust(2)  # Роли у игрока строго по 2 в ряд
     return kb.as_markup()

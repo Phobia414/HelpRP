@@ -220,6 +220,7 @@ async def list_sections(call: CallbackQuery, child):
     async with async_session() as session:
         sections = (await session.execute(select(ChildRegion).where(ChildRegion.bot_id == child.id,
                                                                     ChildRegion.fandom_name == fandom_name))).scalars().all()
+    # ТЕПЕРЬ В admin_sections_kb ЕСТЬ КНОПКА "БЕЗ РАЗДЕЛА"
     await safe_edit(call, f"📍 Разделы в фандоме <b>{fandom_name}</b>:", admin_sections_kb(fandom_name, sections))
     await call.answer()
 
@@ -399,7 +400,6 @@ async def toggle_direct_survey(call: CallbackQuery, child, bot_admin):
         child = bot
 
     await call.answer("Настройка изменена", show_alert=True)
-    # ПЕРЕДАЕМ ИМЕННО bot_admin, А НЕ None
     await survey_menu(call, child, bot_admin)
 
 

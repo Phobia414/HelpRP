@@ -49,7 +49,7 @@ async def child_start(message: Message, child, state: FSMContext):
         fandoms = (await session.execute(select(ChildFandom).where(ChildFandom.bot_id == child.id))).scalars().all()
 
     if fandoms:
-        await message.answer("Выбери фандом:",
+        await message.answer("Выбери фандом (или посмотри все роли):",
                              reply_markup=user_fandoms_kb([f.name for f in fandoms], child.show_direct_survey_btn))
         return
 
@@ -75,11 +75,27 @@ async def child_start(message: Message, child, state: FSMContext):
 
     regions = sorted(list(set(r.region for r in roles)))
     if len(regions) > 1 or regions[0] != "Без раздела":
-        await message.answer("Выбери раздел:",
+        await message.answer("Выбери раздел (или посмотри все роли):",
                              reply_markup=user_sections_kb("Без фандома", regions, child.show_direct_survey_btn))
     else:
         await message.answer("Выбери роль:",
-                             user_roles_in_section_kb("Без раздела", roles, child.show_direct_survey_btn))
+                             reply_markup=user_roles_in_section_kb("Без раздела", roles, child.show_direct_survey_btn))
+
+
+# --- НОВЫЙ ОБРАБОТЧИК ВСЕХ РОЛЕЙ ---
+@router.callback_query(F.data == "child:all_roles")
+async def show_all_roles(call: CallbackQuery, child):
+    async with async_session() as session:
+        roles = (
+            await session.execute(select(Role).where(Role.bot_id == child.id, Role.is_hidden == False))).scalars().all()
+
+    if not roles:
+        return await call.answer("В боте пока нет ролей.", show_alert=True)
+
+    # Передаем пустой раздел, чтобы в кнопках были только названия ролей
+    await safe_edit(call, "🔥 <b>Все доступные роли:</b>",
+                    user_roles_in_section_kb("Все роли", roles, child.show_direct_survey_btn))
+    await call.answer()
 
 
 @router.callback_query(F.data == "child:direct_survey")
@@ -112,7 +128,7 @@ async def back_to_menu(call: CallbackQuery, state: FSMContext, child):
             await session.execute(select(Role).where(Role.bot_id == child.id, Role.is_hidden == False))).scalars().all()
 
     if fandoms:
-        await safe_edit(call, "Выбери фандом:",
+        await safe_edit(call, "Выбери фандом (или посмотри все роли):",
                         user_fandoms_kb([f.name for f in fandoms], child.show_direct_survey_btn))
     else:
         regions = sorted(list(set(r.region for r in roles)))
