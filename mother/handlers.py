@@ -1,5 +1,5 @@
 from aiogram import Router, F, Bot
-from aiogram.types import Message, CallbackQuery, LabeledPrice
+from aiogram.types import Message, CallbackQuery, LabeledPrice, PreCheckoutQuery
 from aiogram.fsm.context import FSMContext
 from aiogram.filters import CommandStart, Command
 from aiogram.utils.keyboard import InlineKeyboardBuilder
@@ -40,7 +40,10 @@ async def mother_start(message: Message, is_mother_admin: bool, state: FSMContex
             await send_auto_invoice(message.bot, message.chat.id, child_id, message.from_user.id)
             return
 
-    text = "👋 <b>Привет!</b>\n\nЗдесь ты можешь подключить своего ролевого бота." if not is_mother_admin else "👋 <b>Привет, Админ!</b>\n\nДля управления платформой используй команду /admin"
+    text = "👋 <b>Привет!</b>\n\nЗдесь ты можешь найти ролевой проект или добавить свой."
+    if is_mother_admin:
+        text += "\n\n👑 <i>Для управления платформой используй /admin</i>"
+
     await message.answer(text, reply_markup=user_menu_kb())
 
 
@@ -53,10 +56,9 @@ async def mother_admin_cmd(message: Message, is_mother_admin: bool):
 @router.callback_query(F.data == "mother:back")
 async def mother_back(call: CallbackQuery, is_mother_admin: bool, state: FSMContext):
     await state.clear()
-    if is_mother_admin:
-        await call.message.edit_text("👑 <b>Панель управления платформой</b>", reply_markup=admin_menu_kb())
-    else:
-        await call.message.edit_text("👋 <b>Главное меню</b>", reply_markup=user_menu_kb())
+    text = "👋 <b>Главное меню</b>"
+    if is_mother_admin: text += "\n\n👑 /admin — панель управления"
+    await call.message.edit_text(text, reply_markup=user_menu_kb())
     await call.answer()
 
 
@@ -72,7 +74,6 @@ async def mother_cancel(call: CallbackQuery, state: FSMContext, is_mother_admin:
     await mother_back(call, is_mother_admin, state)
 
 
-# --- ПОДКЛЮЧЕНИЕ И УПРАВЛЕНИЕ ---
 @router.callback_query(F.data == "mother:add_bot")
 async def add_bot_start(call: CallbackQuery, state: FSMContext):
     await call.message.edit_text("Пришли токен бота из @BotFather.\nФормат: `123456:AAH...`",

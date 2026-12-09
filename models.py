@@ -2,7 +2,6 @@ from sqlalchemy import BigInteger, Boolean, Column, DateTime, ForeignKey, Intege
 from sqlalchemy.orm import relationship
 from database import Base
 
-
 class MotherConfig(Base):
     __tablename__ = "mother_config"
     id = Column(Integer, primary_key=True, default=1)
@@ -12,7 +11,6 @@ class MotherConfig(Base):
     ad_show_start = Column(Boolean, default=True)
     ad_show_survey = Column(Boolean, default=True)
     ad_show_accept = Column(Boolean, default=True)
-
 
 class ChildBot(Base):
     __tablename__ = "child_bots"
@@ -26,13 +24,10 @@ class ChildBot(Base):
     survey_template = Column(Text, nullable=True)
     link_mode = Column(String(16), default="manual")
     link_url = Column(String(512), nullable=True)
-
     ad_disabled = Column(Boolean, default=False)
     auto_status_enabled = Column(Boolean, default=False)
     can_buy_auto_status = Column(Boolean, default=True)
-
-    show_direct_survey_btn = Column(Boolean, default=False)  # НОВОЕ ПОЛЕ
-
+    show_direct_survey_btn = Column(Boolean, default=False)
     is_active = Column(Boolean, default=True)
     created_at = Column(DateTime, default=func.now())
 
@@ -43,14 +38,12 @@ class ChildBot(Base):
     admins = relationship("BotAdmin", back_populates="bot", cascade="all, delete-orphan")
     applications = relationship("Application", back_populates="bot", cascade="all, delete-orphan")
 
-
 class ChildFandom(Base):
     __tablename__ = "child_fandoms"
     id = Column(Integer, primary_key=True)
     bot_id = Column(Integer, ForeignKey("child_bots.id", ondelete="CASCADE"), nullable=False)
     name = Column(String(64), nullable=False)
     bot = relationship("ChildBot", back_populates="fandoms")
-
 
 class ChildRegion(Base):
     __tablename__ = "child_regions"
@@ -59,7 +52,6 @@ class ChildRegion(Base):
     fandom_name = Column(String(64), default="Без фандома")
     name = Column(String(64), nullable=False)
     bot = relationship("ChildBot", back_populates="regions")
-
 
 class BotAdmin(Base):
     __tablename__ = "bot_admins"
@@ -78,7 +70,6 @@ class BotAdmin(Base):
     can_manage_admins = Column(Boolean, default=False)
     bot = relationship("ChildBot", back_populates="admins")
 
-
 class Role(Base):
     __tablename__ = "roles"
     id = Column(Integer, primary_key=True)
@@ -90,7 +81,6 @@ class Role(Base):
     is_taken = Column(Boolean, default=False)
     bot = relationship("ChildBot", back_populates="roles")
 
-
 class SurveyQuestion(Base):
     __tablename__ = "survey_questions"
     id = Column(Integer, primary_key=True)
@@ -100,7 +90,6 @@ class SurveyQuestion(Base):
     answer_type = Column(String(16), default="text")
     buttons_json = Column(Text, nullable=True)
     bot = relationship("ChildBot", back_populates="questions")
-
 
 class Application(Base):
     __tablename__ = "applications"
@@ -116,3 +105,15 @@ class Application(Base):
     created_at = Column(DateTime, default=func.now())
     bot = relationship("ChildBot", back_populates="applications")
     role = relationship("Role")
+
+class CatalogProject(Base):
+    __tablename__ = "catalog_projects"
+    id = Column(Integer, primary_key=True)
+    owner_id = Column(BigInteger, nullable=False)
+    title = Column(String(128), nullable=False)
+    project_type = Column(String(64), nullable=False)
+    fandom = Column(String(64), nullable=False)
+    description = Column(Text, nullable=False)
+    link_url = Column(String(256), nullable=False)
+    cover_file_id = Column(String(256), nullable=True)
+    created_at = Column(DateTime, default=func.now())
