@@ -20,6 +20,7 @@ class AdminStates(StatesGroup):
     waiting_section_rename = State()
     waiting_manual_link = State()
     waiting_player_message = State()
+    waiting_all_fandoms_text = State()
 
 class MotherStates(StatesGroup):
     waiting_token = State()

@@ -412,8 +412,3 @@ async def do_broadcast(message: Message, state: FSMContext, is_mother_admin: boo
 
     await message.answer(f"✅ Рассылка завершена.\nУспешно: {success}\nОшибок: {fail}")
     await message.answer("👑 <b>Панель управления платформой</b>", reply_markup=admin_menu_kb())
-
-
-@router.callback_query()
-async def fallback_mother_callback(call: CallbackQuery):
-    await call.answer("⚠️ Эта кнопка устарела. Пожалуйста, отправь /start заново.", show_alert=True)

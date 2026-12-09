@@ -44,6 +44,7 @@ class ChildFandom(Base):
     bot_id = Column(Integer, ForeignKey("child_bots.id", ondelete="CASCADE"), nullable=False)
     name = Column(String(64), nullable=False)
     bot = relationship("ChildBot", back_populates="fandoms")
+    all_fandoms_text = Column(Text, nullable=True)
 
 class ChildRegion(Base):
     __tablename__ = "child_regions"

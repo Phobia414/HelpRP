@@ -14,7 +14,8 @@ from config import MOTHER_BOT_TOKEN, WEBHOOK_BASE_URL
 from database import init_db, async_session
 from models import ChildBot
 from mother.handlers import router as mother_router
-from mother.catalog import router as catalog_router  # <-- НОВЫЙ ИМПОРТ
+from mother.catalog import router as catalog_router
+from mother.fallback import router as mother_fallback_router  # <-- НОВЫЙ РОУТЕР
 from middlewares import MotherAdminMiddleware
 from bot_manager import bot_manager
 
@@ -27,8 +28,8 @@ async def start_mother_bot():
     mother_dp.message.middleware(MotherAdminMiddleware())
     mother_dp.callback_query.middleware(MotherAdminMiddleware())
 
-    # ПОДКЛЮЧАЕМ РОУТЕРЫ
-    mother_dp.include_routers(mother_router, catalog_router)
+    # СНАЧАЛА КАТАЛОГ, ПОТОМ ОСНОВНЫЕ ХЕНДЛЕРЫ, В КОНЦЕ ЛОВУШКА
+    mother_dp.include_routers(catalog_router, mother_router, mother_fallback_router)
 
     await mother_bot.delete_webhook(drop_pending_updates=True)
     await mother_dp.start_polling(mother_bot)

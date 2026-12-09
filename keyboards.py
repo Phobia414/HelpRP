@@ -72,17 +72,20 @@ def paid_services_kb(child) -> InlineKeyboardMarkup:
 # ==========================================
 # УПРАВЛЕНИЕ ФАНДОМАМИ И РАЗДЕЛАМИ (Админ)
 # ==========================================
-def admin_fandoms_kb(fandoms: list) -> InlineKeyboardMarkup:
+def admin_fandoms_kb(fandoms: list, has_all_text: bool = False) -> InlineKeyboardMarkup:
     kb = InlineKeyboardBuilder()
     kb.button(text="🌐 Без фандома", callback_data="admin:fandom:Без фандома")
     for f in fandoms:
         if f.name != "Без фандома":
             kb.button(text=f"🌐 {f.name}", callback_data=f"admin:fandom:{f.name}")
 
+    text_btn = "📝 Изменить список всех ролей" if has_all_text else "📝 Задать список всех ролей"
+    kb.button(text=text_btn, callback_data="admin:set_all_fandoms")
+
     kb.button(text="➕ Добавить фандом", callback_data="admin:fandom_add")
     kb.button(text="⚙️ Управление", callback_data="admin:fandoms_manage")
     kb.button(text="⬅️ Назад", callback_data="admin:menu")
-    kb.adjust(2)
+    kb.adjust(2, 1, 2)
     return kb.as_markup()
 
 
@@ -107,7 +110,6 @@ def admin_fandom_edit_kb(fandom_id: int) -> InlineKeyboardMarkup:
 
 def admin_sections_kb(fandom_name: str, sections: list) -> InlineKeyboardMarkup:
     kb = InlineKeyboardBuilder()
-    # ДОБАВЛЕНА КНОПКА "БЕЗ РАЗДЕЛА" (чтобы можно было добавлять роли туда)
     kb.button(text="📍 Без раздела", callback_data="admin:section:Без раздела")
     for s in sections:
         if s.name != "Без раздела":
@@ -130,19 +132,20 @@ def admin_roles_in_section_kb(section: str, roles: list) -> InlineKeyboardMarkup
     kb.button(text="➕ Массово", callback_data=f"admin:role_bulk:{section}")
     kb.button(text="⬅️ Назад", callback_data="admin:roles")
 
-    kb.adjust(2)  # Роли строго по 2 в ряд
+    kb.adjust(2)
     return kb.as_markup()
 
 
 # ==========================================
 # ПОЛЬЗОВАТЕЛЬСКИЕ ФАНДОМЫ И РАЗДЕЛЫ
 # ==========================================
-def user_fandoms_kb(fandoms: list, show_direct_btn: bool = False) -> InlineKeyboardMarkup:
+def user_fandoms_kb(fandoms: list, has_all_text: bool = False, show_direct_btn: bool = False) -> InlineKeyboardMarkup:
     kb = InlineKeyboardBuilder()
     for f in fandoms:
         kb.button(text=f"🌐 {f}", callback_data=f"child:user_fandom:{f}")
 
-    kb.button(text="🔥 Все роли (Списком)", callback_data="child:all_roles")
+    if has_all_text:
+        kb.button(text="📋 Все фандомы (Списком)", callback_data="child:show_all_fandoms")
 
     if show_direct_btn:
         kb.button(text="📝 Заполнить анкету", callback_data="child:direct_survey")
@@ -150,12 +153,19 @@ def user_fandoms_kb(fandoms: list, show_direct_btn: bool = False) -> InlineKeybo
     return kb.as_markup()
 
 
+def user_all_fandoms_kb(show_direct_btn: bool = False) -> InlineKeyboardMarkup:
+    kb = InlineKeyboardBuilder()
+    if show_direct_btn:
+        kb.button(text="📝 Заполнить анкету", callback_data="child:direct_survey")
+    kb.button(text="⬅️ Назад", callback_data="child:back_to_menu")
+    kb.adjust(1)
+    return kb.as_markup()
+
+
 def user_sections_kb(fandom: str, sections: list, show_direct_btn: bool = False) -> InlineKeyboardMarkup:
     kb = InlineKeyboardBuilder()
     for s in sections:
         kb.button(text=f"📍 {s}", callback_data=f"child:user_section:{s}")
-
-    kb.button(text="🔥 Все роли (Списком)", callback_data="child:all_roles")
 
     if show_direct_btn:
         kb.button(text="📝 Заполнить анкету", callback_data="child:direct_survey")
@@ -172,7 +182,7 @@ def user_roles_in_section_kb(section: str, roles: list, show_direct_btn: bool = 
     if show_direct_btn:
         kb.button(text="📝 Заполнить анкету", callback_data="child:direct_survey")
     kb.button(text="⬅️ Назад", callback_data="child:back_to_menu")
-    kb.adjust(2)  # Роли у игрока строго по 2 в ряд
+    kb.adjust(2)
     return kb.as_markup()
 
 

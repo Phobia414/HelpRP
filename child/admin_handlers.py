@@ -122,8 +122,42 @@ async def list_fandoms(call: CallbackQuery, child, bot_admin):
     if not bot_admin: return await call.answer("Нет прав", show_alert=True)
     async with async_session() as session:
         fandoms = (await session.execute(select(ChildFandom).where(ChildFandom.bot_id == child.id))).scalars().all()
-    await safe_edit(call, "🌐 Выбери фандом:", admin_fandoms_kb(fandoms))
+
+    has_text = bool(child.all_fandoms_text)
+    await safe_edit(call, "🌐 Выбери фандом или настрой общий список:", admin_fandoms_kb(fandoms, has_text))
     await call.answer()
+
+
+@router.callback_query(F.data == "admin:set_all_fandoms")
+async def set_all_fandoms_start(call: CallbackQuery, state: FSMContext, child):
+    await state.set_state(AdminStates.waiting_all_fandoms_text)
+    text = (
+        "📝 <b>Список всех ролей</b>\n\n"
+        "Пришли текст, который будут видеть пользователи при нажатии кнопки «Все фандомы».\n"
+        "Например:\n"
+        "<i>Genshin: Сяо, Ху Тао\nHSR: Блэйд, Кафка</i>"
+    )
+    if child.all_fandoms_text:
+        text += f"\n\nТекущий текст:\n<code>{child.all_fandoms_text}</code>"
+
+    await safe_edit(call, text, get_cancel_kb("admin:roles"))
+    await call.answer()
+
+
+@router.message(AdminStates.waiting_all_fandoms_text)
+async def save_all_fandoms_text(message: Message, state: FSMContext, child):
+    async with async_session() as session:
+        bot = (await session.execute(select(ChildBot).where(ChildBot.id == child.id))).scalar_one()
+        bot.all_fandoms_text = message.text
+        await session.commit()
+        child = bot
+
+    await state.clear()
+    await message.answer("✅ Список сохранен! Теперь пользователи увидят его в меню.")
+
+    async with async_session() as session:
+        fandoms = (await session.execute(select(ChildFandom).where(ChildFandom.bot_id == child.id))).scalars().all()
+    await message.answer("🌐 Выбери фандом:", reply_markup=admin_fandoms_kb(fandoms, True))
 
 
 @router.callback_query(F.data == "admin:fandoms_manage")
@@ -211,7 +245,7 @@ async def save_fandom_name(message: Message, state: FSMContext, child):
     await message.answer(f"✅ Фандом <b>{message.text}</b> создан!")
     async with async_session() as session:
         fandoms = (await session.execute(select(ChildFandom).where(ChildFandom.bot_id == child.id))).scalars().all()
-    await message.answer("🌐 Выбери фандом:", reply_markup=admin_fandoms_kb(fandoms))
+    await message.answer("🌐 Выбери фандом:", reply_markup=admin_fandoms_kb(fandoms, bool(child.all_fandoms_text)))
 
 
 @router.callback_query(F.data.startswith("admin:fandom:"))
@@ -220,7 +254,6 @@ async def list_sections(call: CallbackQuery, child):
     async with async_session() as session:
         sections = (await session.execute(select(ChildRegion).where(ChildRegion.bot_id == child.id,
                                                                     ChildRegion.fandom_name == fandom_name))).scalars().all()
-    # ТЕПЕРЬ В admin_sections_kb ЕСТЬ КНОПКА "БЕЗ РАЗДЕЛА"
     await safe_edit(call, f"📍 Разделы в фандоме <b>{fandom_name}</b>:", admin_sections_kb(fandom_name, sections))
     await call.answer()
 
@@ -375,18 +408,12 @@ async def survey_menu(call: CallbackQuery, child, bot_admin):
     kb = InlineKeyboardBuilder()
     kb.button(text="📝 Шаблон", callback_data="admin:survey_template")
     kb.button(text="❓ Вопросы", callback_data="admin:survey_questions")
-
     direct_btn_text = "🔴 Скрыть кнопку 'Заполнить анкету'" if child.show_direct_survey_btn else "🟢 Показать кнопку 'Заполнить анкету'"
     kb.button(text=direct_btn_text, callback_data="admin:toggle_direct_survey")
-
     kb.button(text="⬅️ Назад", callback_data="admin:menu")
     kb.adjust(2, 1, 1)
     mode_name = "Шаблон" if child.survey_mode == "template" else "Вопросы"
-
-    desc = (
-        "\n\n💡 <i>Кнопка 'Заполнить анкету' позволяет пользователям отправить заявку, "
-        "даже если они не выбрали роль.</i>"
-    )
+    desc = "\n\n💡 <i>Кнопка 'Заполнить анкету' позволяет пользователям отправить заявку, даже если они не выбрали роль.</i>"
     await safe_edit(call, f"📝 <b>Настройка анкеты</b>\nРежим: <b>{mode_name}</b>\n{desc}", kb.as_markup())
     await call.answer()
 
@@ -398,7 +425,6 @@ async def toggle_direct_survey(call: CallbackQuery, child, bot_admin):
         bot.show_direct_survey_btn = not bot.show_direct_survey_btn
         await session.commit()
         child = bot
-
     await call.answer("Настройка изменена", show_alert=True)
     await survey_menu(call, child, bot_admin)
 

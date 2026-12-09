@@ -7,8 +7,9 @@ from aiogram.exceptions import TelegramBadRequest
 from sqlalchemy import select
 from database import async_session
 from models import Role, SurveyQuestion, Application, BotAdmin, MotherConfig, ChildFandom, ChildRegion
-from keyboards import user_fandoms_kb, user_sections_kb, user_roles_in_section_kb, application_kb
+from keyboards import user_fandoms_kb, user_sections_kb, user_roles_in_section_kb, application_kb, user_all_fandoms_kb
 from child.states import SurveyStates
+from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 router = Router()
 
@@ -48,9 +49,11 @@ async def child_start(message: Message, child, state: FSMContext):
             await session.execute(select(SurveyQuestion).where(SurveyQuestion.bot_id == child.id))).scalars().all()
         fandoms = (await session.execute(select(ChildFandom).where(ChildFandom.bot_id == child.id))).scalars().all()
 
+    has_text = bool(child.all_fandoms_text)
+
     if fandoms:
-        await message.answer("Выбери фандом (или посмотри все роли):",
-                             reply_markup=user_fandoms_kb([f.name for f in fandoms], child.show_direct_survey_btn))
+        await message.answer("Выбери фандом:", reply_markup=user_fandoms_kb([f.name for f in fandoms], has_text,
+                                                                            child.show_direct_survey_btn))
         return
 
     if not roles:
@@ -66,7 +69,6 @@ async def child_start(message: Message, child, state: FSMContext):
                 await state.set_state(SurveyStates.waiting_for_question_answer)
                 await message.answer(f"Вопрос 1/{len(questions)}: {questions[0].text}")
         elif child.link_url:
-            from aiogram.utils.keyboard import InlineKeyboardBuilder
             kb = InlineKeyboardBuilder().button(text="🚀 Перейти", url=child.link_url).as_markup()
             await message.answer(f"🔗 <b>Ссылка для входа:</b>\n{child.link_url}", reply_markup=kb)
         else:
@@ -75,26 +77,20 @@ async def child_start(message: Message, child, state: FSMContext):
 
     regions = sorted(list(set(r.region for r in roles)))
     if len(regions) > 1 or regions[0] != "Без раздела":
-        await message.answer("Выбери раздел (или посмотри все роли):",
+        await message.answer("Выбери раздел:",
                              reply_markup=user_sections_kb("Без фандома", regions, child.show_direct_survey_btn))
     else:
         await message.answer("Выбери роль:",
                              reply_markup=user_roles_in_section_kb("Без раздела", roles, child.show_direct_survey_btn))
 
 
-# --- НОВЫЙ ОБРАБОТЧИК ВСЕХ РОЛЕЙ ---
-@router.callback_query(F.data == "child:all_roles")
-async def show_all_roles(call: CallbackQuery, child):
-    async with async_session() as session:
-        roles = (
-            await session.execute(select(Role).where(Role.bot_id == child.id, Role.is_hidden == False))).scalars().all()
+@router.callback_query(F.data == "child:show_all_fandoms")
+async def show_all_fandoms_text(call: CallbackQuery, child):
+    if not child.all_fandoms_text:
+        return await call.answer("Список пока пуст.", show_alert=True)
 
-    if not roles:
-        return await call.answer("В боте пока нет ролей.", show_alert=True)
-
-    # Передаем пустой раздел, чтобы в кнопках были только названия ролей
-    await safe_edit(call, "🔥 <b>Все доступные роли:</b>",
-                    user_roles_in_section_kb("Все роли", roles, child.show_direct_survey_btn))
+    text = f"📋 <b>Список занятых ролей:</b>\n\n{child.all_fandoms_text}"
+    await safe_edit(call, text, user_all_fandoms_kb(child.show_direct_survey_btn))
     await call.answer()
 
 
@@ -127,9 +123,11 @@ async def back_to_menu(call: CallbackQuery, state: FSMContext, child):
         roles = (
             await session.execute(select(Role).where(Role.bot_id == child.id, Role.is_hidden == False))).scalars().all()
 
+    has_text = bool(child.all_fandoms_text)
+
     if fandoms:
-        await safe_edit(call, "Выбери фандом (или посмотри все роли):",
-                        user_fandoms_kb([f.name for f in fandoms], child.show_direct_survey_btn))
+        await safe_edit(call, "Выбери фандом:",
+                        user_fandoms_kb([f.name for f in fandoms], has_text, child.show_direct_survey_btn))
     else:
         regions = sorted(list(set(r.region for r in roles)))
         await safe_edit(call, "Выбери раздел:", user_sections_kb("Без фандома", regions, child.show_direct_survey_btn))
@@ -165,7 +163,6 @@ async def show_section_roles(call: CallbackQuery, child):
                                                           Role.is_hidden == False))).scalars().all()
 
     if not roles:
-        from aiogram.utils.keyboard import InlineKeyboardBuilder
         kb = InlineKeyboardBuilder().button(text="⬅️ Назад", callback_data="child:back_to_menu").as_markup()
         return await safe_edit(call, f"В разделе <b>{section}</b> пока нет ролей.", kb)
 
@@ -200,7 +197,6 @@ async def select_role(call: CallbackQuery, state: FSMContext, child):
 
 
 async def _ask_question(call: CallbackQuery, question: SurveyQuestion, index: int, total: int):
-    from aiogram.utils.keyboard import InlineKeyboardBuilder
     kb = InlineKeyboardBuilder()
     if question.answer_type == "buttons" and question.buttons_json:
         buttons = json.loads(question.buttons_json)
@@ -263,7 +259,6 @@ async def question_button_answer(call: CallbackQuery, state: FSMContext, child):
 
 
 def _confirm_kb():
-    from aiogram.utils.keyboard import InlineKeyboardBuilder
     kb = InlineKeyboardBuilder()
     kb.button(text="✅ Отправить", callback_data="child:submit_app")
     kb.button(text="⬅️ Отмена", callback_data="child:back_to_menu")
